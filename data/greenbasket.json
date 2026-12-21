@@ -1,0 +1,715 @@
+{
+  "users": [
+    {
+      "_id": "user_mgr_meadowbrook",
+      "name": "Nadia Rahman",
+      "email": "meadowbrook.manager@greenbasket.app",
+      "passwordHash": "d2001468a76316abd8f4cce3fb24dc92:25c9ba15e6c9495393838cbcd3bfb7f038603954d90cfb76ea4c30078da9755e2bb4472d5ccdc327d6ba3186bf7cb2e48037c3ac4505dbc50c7d0e0939d23572",
+      "photoUrl": "",
+      "role": "manager",
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "isActive": true,
+      "phone": "+1 (555) 234-8810",
+      "address": "42 Orchard Lane, North Valley",
+      "createdAt": "2026-11-20T07:02:21.647Z"
+    },
+    {
+      "_id": "user_mgr_valley",
+      "name": "Tariq Hasan",
+      "email": "valley.manager@greenbasket.app",
+      "passwordHash": "",
+      "photoUrl": "",
+      "role": "manager",
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "isActive": true,
+      "phone": "+1 (555) 489-2204",
+      "address": "18 Millstone Ave, Old Mill District",
+      "createdAt": "2026-11-22T07:02:21.647Z"
+    },
+    {
+      "_id": "user_mgr_harbor",
+      "name": "Elena Brooks",
+      "email": "harbor.manager@greenbasket.app",
+      "passwordHash": "",
+      "photoUrl": "",
+      "role": "manager",
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "isActive": true,
+      "phone": "+1 (555) 774-9012",
+      "address": "90 Pier Walk, Harborfront",
+      "createdAt": "2026-11-25T07:02:21.647Z"
+    },
+    {
+      "_id": "user_cust_demo",
+      "name": "Amina Chowdhury",
+      "email": "customer@greenbasket.app",
+      "passwordHash": "4888d50c9d3feaa6a81ca7dedb1fca5f:8679d80e647ac10278ba6c0b0542facbd1de69a06dbae462185a69d105fd984a37127b90f3274776d2044a3ff9afad9cbebbf48b3edce87be9c29afc4a64f7b3",
+      "photoUrl": "",
+      "role": "customer",
+      "isActive": true,
+      "phone": "+1 (555) 301-4490",
+      "address": "214 Maplewood Terrace, Apt 4B",
+      "createdAt": "2026-11-30T07:02:21.647Z"
+    },
+    {
+      "_id": "user_admin_default",
+      "name": "Platform Administrator",
+      "email": "admin@greenbasket.app",
+      "passwordHash": "cfa582b36f934b65e5c42b75e067352d:f509f31ee07a31385cf64243b3e97c3730850801c1952e04c9a78926a2339e3472597801cf5c0b24333c6c5516ddffe618b474407455b142975b6f9c82e4e4bf",
+      "photoUrl": "",
+      "role": "admin",
+      "isActive": true,
+      "createdAt": "2026-12-20T07:16:41.580Z"
+    }
+  ],
+  "stores": [
+    {
+      "_id": "store_meadowbrook",
+      "name": "Meadowbrook Farm",
+      "slug": "meadowbrook-farm",
+      "neighborhood": "North Valley Growers",
+      "description": "Certified organic produce, crisp greens, and orchard harvests delivered within hours of picking.",
+      "deliveryEta": "30–45 min",
+      "rating": 4.9,
+      "managerId": "user_mgr_meadowbrook",
+      "coverPhotoUrl": "/src/assets/images/hero_fresh_harvest_1797496521078.jpg",
+      "isActive": true
+    },
+    {
+      "_id": "store_valley",
+      "name": "Valley Creamery & Bakery",
+      "slug": "valley-creamery-bakery",
+      "neighborhood": "Old Mill District",
+      "description": "Pasture-raised glass-bottle dairy, hearth-baked sourdough loaves, and cultured farmstead butter.",
+      "deliveryEta": "35–50 min",
+      "rating": 4.8,
+      "managerId": "user_mgr_valley",
+      "coverPhotoUrl": "/src/assets/images/hero_dairy_bakery_1797496520812.jpg",
+      "isActive": true
+    },
+    {
+      "_id": "store_harbor",
+      "name": "Harbor Pantry & Organics",
+      "slug": "harbor-pantry-organics",
+      "neighborhood": "Harborfront Market",
+      "description": "Cold-pressed olive oils, raw wildflower honey, single-origin roasts, and coastal seafood.",
+      "deliveryEta": "40–55 min",
+      "rating": 4.85,
+      "managerId": "user_mgr_harbor",
+      "coverPhotoUrl": "/src/assets/images/hero_pantry_express_1797496520263.jpg",
+      "isActive": true
+    }
+  ],
+  "products": [
+    {
+      "_id": "prod_avocados",
+      "sku": "GB-PRD-101",
+      "name": "Organic Hass Avocados & Vine Tomatoes",
+      "category": "Fresh Produce",
+      "description": "Creamy ripe Hass avocados paired with sweet sun-ripened cherry tomatoes on the vine and tender baby spinach leaves, harvested at dawn and packed in breathable trays.",
+      "unit": "1 kg pack",
+      "regularPrice": 8.5,
+      "discountedPrice": 6.75,
+      "stock": 34,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/product_organic_produce_1797496521435.jpg",
+      "isFeatured": false,
+      "origin": "North Valley Certified Organic Plots",
+      "shelfLife": "4–6 days fresh",
+      "storageTip": "Keep avocados at room temperature to ripen; refrigerate tomatoes & greens at 4°C.",
+      "nutritionHighlights": [
+        "Heart-healthy oleic fats",
+        "High dietary fiber & potassium",
+        "Zero synthetic pesticides"
+      ],
+      "createdAt": "2026-12-02T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_milk",
+      "sku": "GB-DRY-102",
+      "name": "Farmstead Whole Milk & Pasture Eggs",
+      "category": "Dairy & Eggs",
+      "description": "Non-homogenized grass-fed whole milk bottled in reusable thick glass alongside half a dozen speckled pasture-raised brown eggs from heritage hens.",
+      "unit": "1 L + 6 pcs",
+      "regularPrice": 9.8,
+      "discountedPrice": 7.9,
+      "stock": 22,
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "imageUrl": "/src/assets/images/product_artisan_dairy_1797496521754.jpg",
+      "isFeatured": false,
+      "origin": "Old Mill Pasture Herd, Lot 14",
+      "shelfLife": "7 days refrigerated",
+      "storageTip": "Store continuously between 2°C and 4°C in main fridge shelf.",
+      "nutritionHighlights": [
+        "100% grass-fed A2 dairy",
+        "8g complete protein per serving",
+        "Natural Vitamin D & Omega-3"
+      ],
+      "createdAt": "2026-12-03T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_sourdough",
+      "sku": "GB-BAK-103",
+      "name": "Country Sourdough Boule & Wildflower Honey",
+      "category": "Artisan Bakery",
+      "description": "Slow-fermented 36-hour stone-milled country sourdough with a blistered golden crust, paired with a jar of raw unfiltered wildflower honey and olive oil.",
+      "unit": "750 g loaf",
+      "regularPrice": 12,
+      "discountedPrice": 9.6,
+      "stock": 16,
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "imageUrl": "/src/assets/images/product_bakery_pantry_1797496518272.jpg",
+      "isFeatured": false,
+      "origin": "Old Mill Hearth Bakery",
+      "shelfLife": "4 days counter / 60 days frozen",
+      "storageTip": "Wrap in breathable linen or paper bag at room temperature.",
+      "nutritionHighlights": [
+        "Naturally leavened wild starter",
+        "Unbleached organic wheat",
+        "Raw enzyme-rich honey"
+      ],
+      "createdAt": "2026-12-04T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_oranges",
+      "sku": "GB-PRD-104",
+      "name": "Sun-Ripened Valencia Oranges",
+      "category": "Fresh Produce",
+      "description": "Sweet, thin-skinned Valencia oranges hand-picked with fresh foliage, bursting with bright aromatic juice ideal for morning pressing or citrus salads.",
+      "unit": "2 kg bag",
+      "regularPrice": 6.4,
+      "discountedPrice": 4.95,
+      "stock": 42,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/product_valencia_oranges_1797537708005.jpg",
+      "isFeatured": false,
+      "origin": "Suncrest Citrus Grove",
+      "shelfLife": "10–14 days chilled",
+      "storageTip": "Store cool in fridge crisper for maximum juiciness.",
+      "nutritionHighlights": [
+        "130% daily Vitamin C per orange",
+        "Naturally sweet, zero wax coating",
+        "Rich in antioxidants"
+      ],
+      "createdAt": "2026-12-05T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_coffee",
+      "sku": "GB-BEV-105",
+      "name": "Single-Origin Highland Coffee Beans",
+      "category": "Beverages",
+      "description": "Small-batch medium roast Huehuetenango Arabica beans roasted weekly with balanced tasting notes of toasted almond, dark cocoa, and bergamot.",
+      "unit": "340 g bag",
+      "regularPrice": 15.5,
+      "discountedPrice": 12.9,
+      "stock": 18,
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "imageUrl": "/src/assets/images/product_coffee_beans_1797537707512.jpg",
+      "isFeatured": true,
+      "origin": "Huehuetenango Highlands, 1,750m",
+      "shelfLife": "6 months sealed",
+      "storageTip": "Keep in airtight valve pouch away from direct heat and sunlight.",
+      "nutritionHighlights": [
+        "100% shade-grown Arabica",
+        "Roasted in small 12 kg batches",
+        "Fair-trade grower direct"
+      ],
+      "createdAt": "2026-12-06T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_yogurt",
+      "sku": "GB-DRY-106",
+      "name": "Greek Strained Meadow Yogurt",
+      "category": "Dairy & Eggs",
+      "description": "Thick, velvety probiotic-rich strained Greek yogurt crafted in small batches from grass-fed milk—delicious topped with wild honey and toasted oats.",
+      "unit": "500 g tub",
+      "regularPrice": 5.9,
+      "discountedPrice": null,
+      "stock": 7,
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "imageUrl": "/src/assets/images/product_greek_yogurt_1797537710835.jpg",
+      "isFeatured": true,
+      "origin": "Valley Creamery Cultured Kitchen",
+      "shelfLife": "10 days refrigerated",
+      "storageTip": "Keep chilled at 3°C; stir naturally separated whey before serving.",
+      "nutritionHighlights": [
+        "17g protein per cup",
+        "5 live active probiotic cultures",
+        "Zero added gums or thickeners"
+      ],
+      "createdAt": "2026-12-07T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_rice",
+      "sku": "GB-PNT-107",
+      "name": "Aged Himalayan Basmati Rice",
+      "category": "Pantry Staples",
+      "description": "Aromatic extra-long grain basmati aged 18 months in breathable burlap sacks so every steamed grain elongates cleanly with delicate floral fragrance.",
+      "unit": "2 kg sack",
+      "regularPrice": 11.2,
+      "discountedPrice": 8.95,
+      "stock": 29,
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "imageUrl": "/src/assets/images/product_basmati_rice_1797537709018.jpg",
+      "isFeatured": false,
+      "origin": "Himalayan Foothill Paddies",
+      "shelfLife": "18 months dry pantry",
+      "storageTip": "Transfer to a sealed glass canister in a cool, dry cupboard.",
+      "nutritionHighlights": [
+        "18-month aged aroma",
+        "Low-to-medium glycemic index",
+        "Naturally gluten-free"
+      ],
+      "createdAt": "2026-12-08T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_berries",
+      "sku": "GB-PRD-108",
+      "name": "Seasonal Strawberry & Blueberry Punnet",
+      "category": "Fresh Produce",
+      "description": "Hand-picked sweet strawberries and crisp antioxidant-rich blueberries harvested at sunrise and packed in vented kraft market punnets.",
+      "unit": "400 g punnet",
+      "regularPrice": 7.2,
+      "discountedPrice": 5.5,
+      "stock": 15,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/product_fresh_berries_1797537709848.jpg",
+      "isFeatured": false,
+      "origin": "Meadowbrook Berry Terraces",
+      "shelfLife": "3–4 days chilled",
+      "storageTip": "Rinse gently just prior to eating; keep dry in fridge crisper.",
+      "nutritionHighlights": [
+        "Rich in anthocyanins & polyphenols",
+        "Vine-ripened natural sweetness",
+        "Plastic-free kraft punnet"
+      ],
+      "createdAt": "2026-12-09T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_salmon",
+      "sku": "GB-SEA-109",
+      "name": "Wild-Caught Pacific Salmon Fillet",
+      "category": "Seafood & Protein",
+      "description": "Sustainably line-caught skin-on Pacific salmon fillets with vibrant marbling, pin-boned and packed on food-grade parchment over chilled ice.",
+      "unit": "500 g pack",
+      "regularPrice": 18.5,
+      "discountedPrice": null,
+      "stock": 14,
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "imageUrl": "/src/assets/images/product_salmon_fillet_1797537710285.jpg",
+      "isFeatured": true,
+      "origin": "Cold-Water Pacific Fishery",
+      "shelfLife": "2 days chilled / 90 days frozen",
+      "storageTip": "Store on coldest fridge shelf (0–2°C) and cook within 48 hours.",
+      "nutritionHighlights": [
+        "High marine Omega-3 EPA & DHA",
+        "38g lean protein per fillet",
+        "Zero antibiotics or dyes"
+      ],
+      "createdAt": "2026-12-10T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_kale_bundle",
+      "sku": "GB-PRD-110",
+      "name": "Curly Kale & Herb Harvest Crate",
+      "category": "Fresh Produce",
+      "description": "Crisp organic lacinato kale, sweet basil, flat-leaf parsley, heirloom tomatoes, and orchard citrus bundled fresh from the morning harvest.",
+      "unit": "1.5 kg box",
+      "regularPrice": 13.5,
+      "discountedPrice": 10.9,
+      "stock": 18,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/hero_fresh_harvest_1797496521078.jpg",
+      "isFeatured": false,
+      "origin": "Meadowbrook Valley Field 7",
+      "shelfLife": "5–7 days chilled",
+      "storageTip": "Keep herbs upright in damp paper towel inside crisper drawer.",
+      "nutritionHighlights": [
+        "Rich in Vitamin K, A & Folate",
+        "Morning-cut field freshness",
+        "Zero chemical wash"
+      ],
+      "createdAt": "2026-12-11T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_cheddar",
+      "sku": "GB-DRY-111",
+      "name": "Cave-Aged Farmhouse Cheddar",
+      "category": "Dairy & Eggs",
+      "description": "Sharp, crumbly 14-month cave-aged clothbound cheddar cut fresh to order from small grass-fed family herds in the Old Mill district.",
+      "unit": "300 g wedge",
+      "regularPrice": 9.4,
+      "discountedPrice": null,
+      "stock": 11,
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "imageUrl": "/src/assets/images/hero_dairy_bakery_1797496520812.jpg",
+      "isFeatured": true,
+      "origin": "Valley Aging Cellar #3",
+      "shelfLife": "21 days wrapped",
+      "storageTip": "Wrap in wax paper and bring to room temperature 20 min before serving.",
+      "nutritionHighlights": [
+        "14-month cellar maturation",
+        "Natural calcium crystals",
+        "Traditional vegetarian rennet"
+      ],
+      "createdAt": "2026-12-12T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_olive_crate",
+      "sku": "GB-PNT-112",
+      "name": "Cold-Pressed Olive Oil & Pantry Crate",
+      "category": "Pantry Staples",
+      "description": "First-press organic extra virgin olive oil paired with crisp orchard apples, Hass avocados, coffee roast, and fresh rosemary sprigs.",
+      "unit": "500 ml + crate",
+      "regularPrice": 24,
+      "discountedPrice": 19.5,
+      "stock": 12,
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "imageUrl": "/src/assets/images/hero_pantry_express_1797496520263.jpg",
+      "isFeatured": false,
+      "origin": "Harborfront Artisan Cooperative",
+      "shelfLife": "12 months oil / 5 days fresh produce",
+      "storageTip": "Keep olive oil in dark cool pantry; refrigerate fresh produce.",
+      "nutritionHighlights": [
+        "Cold-extracted < 0.2% acidity",
+        "High polyphenol antioxidant profile",
+        "Curated weekly kitchen bundle"
+      ],
+      "createdAt": "2026-12-13T07:02:21.648Z"
+    }
+  ],
+  "carts": {
+    "user_cust_demo": [
+      {
+        "productId": "prod_coffee",
+        "name": "Single-Origin Highland Coffee Beans",
+        "imageUrl": "/src/assets/images/product_coffee_beans_1797537707512.jpg",
+        "storeId": "store_harbor",
+        "storeName": "Harbor Pantry & Organics",
+        "unit": "340 g bag",
+        "unitPrice": 12.9,
+        "regularPrice": 15.5,
+        "quantity": 1,
+        "stock": 18
+      }
+    ]
+  },
+  "orders": [
+    {
+      "_id": "ord_mxwyw05z_826nli",
+      "orderNumber": "GB-2026-1302",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "customerEmail": "customer@greenbasket.app",
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "items": [
+        {
+          "productId": "prod_coffee",
+          "name": "Single-Origin Highland Coffee Beans",
+          "imageUrl": "/src/assets/images/product_coffee_beans_1797537707512.jpg",
+          "unit": "340 g bag",
+          "unitPrice": 12.9,
+          "quantity": 1,
+          "lineTotal": 12.9
+        }
+      ],
+      "subtotal": 12.9,
+      "discountAmount": 0,
+      "deliveryCharge": 4.99,
+      "totalAmount": 17.89,
+      "paymentMethod": "COD",
+      "paymentStatus": "Unpaid",
+      "orderStatus": "Pending",
+      "transactionId": "COD-MXWYW05Z-158",
+      "gatewaySessionId": "grp_COD-MXWYW05Z-158",
+      "deliveryInfo": {
+        "customerName": "Amina Chowdhury",
+        "contactNumber": "+1 (555) 301-4490",
+        "deliveryAddress": "214 Maplewood Terrace, Apt 4B",
+        "notes": ""
+      },
+      "createdAt": "2026-12-21T07:42:24.983Z",
+      "updatedAt": "2026-12-21T07:42:24.983Z"
+    },
+    {
+      "_id": "ord_1001",
+      "orderNumber": "GB-2026-1001",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "customerEmail": "customer@greenbasket.app",
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "items": [
+        {
+          "productId": "prod_avocados",
+          "name": "Organic Hass Avocados & Vine Tomatoes",
+          "imageUrl": "/src/assets/images/product_organic_produce_1797496521435.jpg",
+          "unit": "1 kg pack",
+          "unitPrice": 6.75,
+          "quantity": 2,
+          "lineTotal": 13.5
+        },
+        {
+          "productId": "prod_oranges",
+          "name": "Sun-Ripened Valencia Oranges",
+          "imageUrl": "/src/assets/images/product_valencia_oranges_1797537708005.jpg",
+          "unit": "2 kg bag",
+          "unitPrice": 4.95,
+          "quantity": 2,
+          "lineTotal": 9.9
+        }
+      ],
+      "subtotal": 23.4,
+      "discountAmount": 0,
+      "deliveryCharge": 4.99,
+      "totalAmount": 28.39,
+      "paymentMethod": "Stripe",
+      "paymentStatus": "Paid",
+      "orderStatus": "Delivered",
+      "transactionId": "STR-GB-884102",
+      "deliveryInfo": {
+        "customerName": "Amina Chowdhury",
+        "contactNumber": "+1 (555) 301-4490",
+        "deliveryAddress": "214 Maplewood Terrace, Apt 4B"
+      },
+      "createdAt": "2026-12-16T07:02:21.648Z",
+      "updatedAt": "2026-12-16T07:02:21.648Z"
+    },
+    {
+      "_id": "ord_1002",
+      "orderNumber": "GB-2026-1002",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "customerEmail": "customer@greenbasket.app",
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "items": [
+        {
+          "productId": "prod_milk",
+          "name": "Farmstead Whole Milk & Pasture Eggs",
+          "imageUrl": "/src/assets/images/product_artisan_dairy_1797496521754.jpg",
+          "unit": "1 L + 6 pcs",
+          "unitPrice": 7.9,
+          "quantity": 2,
+          "lineTotal": 15.8
+        },
+        {
+          "productId": "prod_sourdough",
+          "name": "Country Sourdough Boule & Wildflower Honey",
+          "imageUrl": "/src/assets/images/product_bakery_pantry_1797496518272.jpg",
+          "unit": "750 g loaf",
+          "unitPrice": 9.6,
+          "quantity": 1,
+          "lineTotal": 9.6
+        }
+      ],
+      "subtotal": 25.4,
+      "discountAmount": 0,
+      "deliveryCharge": 4.99,
+      "totalAmount": 30.39,
+      "paymentMethod": "Stripe",
+      "paymentStatus": "Paid",
+      "orderStatus": "Out for Delivery",
+      "transactionId": "STR-GB-884290",
+      "deliveryInfo": {
+        "customerName": "Amina Chowdhury",
+        "contactNumber": "+1 (555) 301-4490",
+        "deliveryAddress": "214 Maplewood Terrace, Apt 4B"
+      },
+      "createdAt": "2026-12-18T07:02:21.648Z",
+      "updatedAt": "2026-12-19T07:02:21.648Z"
+    },
+    {
+      "_id": "ord_1003",
+      "orderNumber": "GB-2026-1003",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "customerEmail": "customer@greenbasket.app",
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "items": [
+        {
+          "productId": "prod_olive_crate",
+          "name": "Cold-Pressed Olive Oil & Pantry Crate",
+          "imageUrl": "/src/assets/images/hero_pantry_express_1797496520263.jpg",
+          "unit": "500 ml + crate",
+          "unitPrice": 19.5,
+          "quantity": 2,
+          "lineTotal": 39
+        },
+        {
+          "productId": "prod_coffee",
+          "name": "Single-Origin Highland Coffee Beans",
+          "imageUrl": "/src/assets/images/product_coffee_beans_1797537707512.jpg",
+          "unit": "340 g bag",
+          "unitPrice": 12.9,
+          "quantity": 1,
+          "lineTotal": 12.9
+        }
+      ],
+      "subtotal": 51.9,
+      "discountAmount": 0,
+      "deliveryCharge": 0,
+      "totalAmount": 51.9,
+      "paymentMethod": "COD",
+      "paymentStatus": "Unpaid",
+      "orderStatus": "Pending",
+      "transactionId": "COD-GB-884415",
+      "deliveryInfo": {
+        "customerName": "Amina Chowdhury",
+        "contactNumber": "+1 (555) 301-4490",
+        "deliveryAddress": "214 Maplewood Terrace, Apt 4B"
+      },
+      "createdAt": "2026-12-19T07:02:21.648Z",
+      "updatedAt": "2026-12-19T07:02:21.648Z"
+    }
+  ],
+  "transactions": [
+    {
+      "_id": "txn_mxwyw05z_hqccy3",
+      "transactionId": "COD-MXWYW05Z-158",
+      "orderId": "ord_mxwyw05z_826nli",
+      "orderNumber": "GB-2026-1302",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "amount": 17.89,
+      "paymentMethod": "COD",
+      "paymentStatus": "Unpaid",
+      "gatewaySessionId": "grp_COD-MXWYW05Z-158",
+      "createdAt": "2026-12-21T07:42:24.983Z"
+    },
+    {
+      "_id": "txn_1",
+      "transactionId": "STR-GB-884102",
+      "orderId": "ord_1001",
+      "orderNumber": "GB-2026-1001",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "amount": 28.39,
+      "paymentMethod": "Stripe",
+      "paymentStatus": "Paid",
+      "createdAt": "2026-12-16T07:02:21.648Z"
+    },
+    {
+      "_id": "txn_2",
+      "transactionId": "STR-GB-884290",
+      "orderId": "ord_1002",
+      "orderNumber": "GB-2026-1002",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "amount": 30.39,
+      "paymentMethod": "Stripe",
+      "paymentStatus": "Paid",
+      "createdAt": "2026-12-18T07:02:21.648Z"
+    },
+    {
+      "_id": "txn_3",
+      "transactionId": "COD-GB-884415",
+      "orderId": "ord_1003",
+      "orderNumber": "GB-2026-1003",
+      "customerId": "user_cust_demo",
+      "customerName": "Amina Chowdhury",
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "amount": 51.9,
+      "paymentMethod": "COD",
+      "paymentStatus": "Unpaid",
+      "createdAt": "2026-12-19T07:02:21.648Z"
+    }
+  ],
+  "coupons": [
+    {
+      "_id": "coup_green10",
+      "code": "GREEN10",
+      "discountPercent": 10,
+      "minOrderAmount": 20,
+      "maxUses": 500,
+      "usedCount": 14,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "isActive": true,
+      "createdAt": "2026-11-30T07:02:21.648Z"
+    },
+    {
+      "_id": "coup_harvest15",
+      "code": "HARVEST15",
+      "discountPercent": 15,
+      "minOrderAmount": 40,
+      "maxUses": 250,
+      "usedCount": 7,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "isActive": true,
+      "createdAt": "2026-12-05T07:02:21.648Z"
+    }
+  ],
+  "reviews": [
+    {
+      "_id": "rev_1",
+      "productId": "prod_avocados",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Avocados arrived at ideal ripeness and the vine tomatoes were super sweet.",
+      "createdAt": "2026-12-17T07:02:21.648Z"
+    },
+    {
+      "_id": "rev_2",
+      "productId": "prod_oranges",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Juicy and fragrant—one 2 kg bag made fresh juice for the whole weekend.",
+      "createdAt": "2026-12-17T07:02:21.648Z"
+    },
+    {
+      "_id": "rev_3",
+      "productId": "prod_milk",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "The cream top on the glass milk bottle is rich and the pasture eggs have deep golden yolks.",
+      "createdAt": "2026-12-18T07:02:21.648Z"
+    },
+    {
+      "_id": "rev_4",
+      "productId": "prod_sourdough",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Crisp hearth crust with a tender open crumb, and the raw wildflower honey tastes incredible.",
+      "createdAt": "2026-12-18T07:02:21.648Z"
+    }
+  ],
+  "wishlists": [
+    {
+      "userId": "user_cust_demo",
+      "productId": "prod_sourdough",
+      "createdAt": "2026-12-18T07:02:21.648Z"
+    }
+  ]
+}
