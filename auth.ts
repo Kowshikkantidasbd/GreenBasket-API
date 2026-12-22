@@ -10,9 +10,9 @@
  * 6. Express middleware (`attachOptionalUser`, `requireAuth`, `requireRole`).
  */
 
+import 'dotenv/config';
 import crypto from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
-import 'dotenv/config';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import { betterAuth } from 'better-auth';
@@ -30,6 +30,7 @@ export function getAllowedOrigins(): string[] {
     'http://localhost:3000',
     'http://127.0.0.1:3000',
     'http://localhost:5173',
+    'http://127.0.0.1:5173',
   ]);
 
   const envUrls = [
@@ -37,9 +38,8 @@ export function getAllowedOrigins(): string[] {
     process.env.FRONTEND_URL,
     process.env.CLIENT_URL,
     process.env.BETTER_AUTH_URL,
+    ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()) : []),
   ];
-
-  origins.add('http://127.0.0.1:5173');
 
   for (const raw of envUrls) {
     if (!raw || raw === 'MY_APP_URL') continue;
@@ -69,8 +69,12 @@ export function createCorsMiddleware() {
       }
       try {
         const parsed = new URL(requestOrigin);
-        // Allow AI Studio preview subdomains over HTTPS
-        if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) {
+        // Allow AI Studio & Vercel HTTPS preview/production subdomains
+        if (
+          parsed.protocol === 'https:' &&
+          (parsed.hostname.endsWith('.run.app') ||
+            (process.env.ALLOW_VERCEL_ORIGINS !== 'false' && parsed.hostname.endsWith('.vercel.app')))
+        ) {
           callback(null, true);
           return;
         }
@@ -98,19 +102,259 @@ const betterAuthMemoryDb: Record<string, Array<Record<string, unknown>>> = {
   verification: [],
 };
 
-function getBetterAuthBaseUrl(): string {
-  const appUrl = process.env.BETTER_AUTH_URL?.trim() || process.env.APP_URL?.trim();
-  if (appUrl && appUrl !== 'MY_APP_URL') {
-    return appUrl.replace(/\/$/, '');
+export function getAppBaseUrl(): string {
+  const candidates = [
+    process.env.APP_URL?.trim(),
+    process.env.BETTER_AUTH_URL?.trim(),
+    process.env.SERVER_URL?.trim(),
+  ];
+  for (const raw of candidates) {
+    if (raw && raw !== 'MY_APP_URL') {
+      return raw.replace(/\/+$/, '');
+    }
   }
   const port = process.env.PORT || 3000;
   return `http://localhost:${port}`;
 }
 
+function getBetterAuthBaseUrl(): string {
+  return getAppBaseUrl();
+}
+
 export function isGoogleOAuthConfigured(): boolean {
+  const id = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+  const secret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
   return Boolean(
-    process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
+    id &&
+      secret &&
+      !/^(OPTIONAL_|MY_)/i.test(id) &&
+      !/^(OPTIONAL_|MY_)/i.test(secret)
   );
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Direct Google OAuth 2.0 (Authorization Code + PKCE + CSRF State)
+// ---------------------------------------------------------------------------
+
+export const OAUTH_STATE_COOKIE_NAME = 'oauth_state_nonce';
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_OAUTH_STATES = 500;
+
+interface PendingGoogleState {
+  nonceHash: string;
+  codeVerifier: string;
+  role: 'customer' | 'manager';
+  redirectUri: string;
+  expiresAt: number;
+}
+
+const oauthGlobal = globalThis as typeof globalThis & {
+  __gbGoogleOAuthStates?: Map<string, PendingGoogleState>;
+};
+const pendingGoogleStates = (oauthGlobal.__gbGoogleOAuthStates ??= new Map());
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function toBase64Url(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function getRequestOrigin(req?: Request): string {
+  if (req) {
+    const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'http';
+    const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host');
+    if (host) {
+      try {
+        const parsed = new URL(`${proto}://${host}`);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+  }
+  return getAppBaseUrl();
+}
+
+export function getGoogleRedirectUri(req?: Request): string {
+  const configured =
+    process.env.APP_URL?.trim() ||
+    process.env.BETTER_AUTH_URL?.trim() ||
+    process.env.SERVER_URL?.trim();
+  if (configured && configured !== 'MY_APP_URL') {
+    return `${configured.replace(/\/+$/, '')}/auth/callback`;
+  }
+  return `${getRequestOrigin(req).replace(/\/+$/, '')}/auth/callback`;
+}
+
+export function createGoogleAuthUrl(
+  role: 'customer' | 'manager' = 'customer',
+  req?: Request
+): {
+  url: string;
+  nonce: string;
+  redirectUri: string;
+} {
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+  const redirectUri = getGoogleRedirectUri(req);
+
+  const now = Date.now();
+  for (const [key, entry] of pendingGoogleStates.entries()) {
+    if (entry.expiresAt <= now) pendingGoogleStates.delete(key);
+  }
+  while (pendingGoogleStates.size >= MAX_PENDING_OAUTH_STATES) {
+    const oldestKey = pendingGoogleStates.keys().next().value;
+    if (!oldestKey) break;
+    pendingGoogleStates.delete(oldestKey);
+  }
+
+  const state = crypto.randomBytes(32).toString('hex');
+  const nonce = crypto.randomBytes(32).toString('hex');
+  const codeVerifier = toBase64Url(crypto.randomBytes(32));
+  const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
+
+  pendingGoogleStates.set(state, {
+    nonceHash: sha256Hex(nonce),
+    codeVerifier,
+    role,
+    redirectUri,
+    expiresAt: now + OAUTH_STATE_TTL_MS,
+  });
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    code_challenge_method: 'S256',
+    code_challenge: codeChallenge,
+    prompt: 'select_account',
+  });
+
+  return {
+    url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    nonce,
+    redirectUri,
+  };
+}
+
+export function consumeGoogleOAuthState(
+  incomingState: string | undefined,
+  cookieNonce: string | undefined
+): PendingGoogleState | null {
+  if (!incomingState || !cookieNonce) return null;
+  const entry = pendingGoogleStates.get(incomingState);
+  if (!entry) return null;
+  pendingGoogleStates.delete(incomingState); // Single-use
+  if (entry.expiresAt <= Date.now()) return null;
+
+  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
+  const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    return null;
+  }
+  return entry;
+}
+
+export async function exchangeGoogleCodeForProfile(params: {
+  code: string;
+  codeVerifier: string;
+  redirectUri: string;
+}): Promise<{ name: string; email: string; photoUrl: string }> {
+  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
+
+  const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      client_secret: clientSecret,
+      code: params.code,
+      code_verifier: params.codeVerifier,
+      redirect_uri: params.redirectUri,
+    }),
+  });
+
+  const tokenData = (await tokenResp.json().catch(() => null)) as {
+    access_token?: string;
+    error?: string;
+    error_description?: string;
+  } | null;
+
+  if (!tokenResp.ok || !tokenData?.access_token) {
+    throw new Error(
+      tokenData?.error_description || tokenData?.error || 'Google token exchange failed.'
+    );
+  }
+
+  const profileResp = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+  });
+
+  const profile = (await profileResp.json().catch(() => null)) as {
+    name?: string;
+    given_name?: string;
+    email?: string;
+    email_verified?: boolean;
+    picture?: string;
+  } | null;
+
+  if (!profileResp.ok || !profile?.email) {
+    throw new Error('Could not retrieve your verified Google profile.');
+  }
+  if (profile.email_verified === false) {
+    throw new Error('Your Google account email is not verified.');
+  }
+
+  return {
+    name: (profile.name || profile.given_name || profile.email.split('@')[0] || 'Google Shopper').trim(),
+    email: profile.email.trim().toLowerCase(),
+    photoUrl: typeof profile.picture === 'string' ? profile.picture.trim() : '',
+  };
+}
+
+export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+  const payload = success
+    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google sign-in failed.' };
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const statusText = success
+    ? 'Google sign-in successful. Closing this window...'
+    : 'Google sign-in could not be completed. You can close this window and try again.';
+
+  return `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>GreenBasket Sign-In</title></head>
+  <body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;color:#111827;background:#FAF9F6;">
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener) {
+          try {
+            window.opener.postMessage(msg, window.location.origin);
+          } catch (e) {}
+          window.close();
+        } else {
+          window.location.href = msg.type === 'OAUTH_AUTH_SUCCESS' ? '/dashboard' : '/login';
+        }
+      })();
+    </script>
+    <p>${statusText}</p>
+  </body>
+</html>`;
+}
+
+export function parseCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
+  return parseCookies(cookieHeader)[name];
 }
 
 export const auth = betterAuth({
@@ -254,33 +498,43 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
-function shouldUseSecureCookie(req?: Request): boolean {
+export function shouldUseSecureCookie(req?: Request): boolean {
   if (process.env.NODE_ENV === 'production') return true;
   if (!req) return false;
   const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
-  return req.secure || proto === 'https';
+  return Boolean(req.secure || proto === 'https');
+}
+
+export function buildSessionCookieHeader(token: string, req?: Request): string {
+  const attrs = shouldUseSecureCookie(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; ${attrs}`;
+}
+
+export function buildOAuthStateCookieHeader(nonce: string, req?: Request): string {
+  const attrs = shouldUseSecureCookie(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  return `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/auth/callback; Max-Age=600; ${attrs}`;
+}
+
+export function buildClearOAuthStateCookieHeader(req?: Request): string {
+  const attrs = shouldUseSecureCookie(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  return `${OAUTH_STATE_COOKIE_NAME}=; Path=/auth/callback; Max-Age=0; ${attrs}`;
 }
 
 export function setSessionCookie(res: Response, token: string, req?: Request): void {
-  const secure = shouldUseSecureCookie(req);
-  const attrs = secure
-    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
-    : 'HttpOnly; SameSite=Lax';
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; ${attrs}`
-  );
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
 }
 
 export function clearSessionCookie(res: Response, req?: Request): void {
-  const secure = shouldUseSecureCookie(req);
-  const attrs = secure
+  const attrs = shouldUseSecureCookie(req)
     ? 'HttpOnly; Secure; SameSite=None; Partitioned'
     : 'HttpOnly; SameSite=Lax';
-  res.setHeader(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${attrs}`
-  );
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${attrs}`);
 }
 
 function extractToken(req: Request): { token: string | null; viaCookie: boolean } {
