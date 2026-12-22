@@ -18,7 +18,7 @@
       "_id": "user_mgr_valley",
       "name": "Tariq Hasan",
       "email": "valley.manager@greenbasket.app",
-      "passwordHash": "",
+      "passwordHash": "c36ea72b281cb5df3c234cb086d59e48:28157b6dd8374a982846443a5c70a6c811ab5830543806d6a284961e7aad1ee7c679fcfb0db43d19e4c5c86ed98b0b859d7f70ccfba24182fd880e42842d27c5",
       "photoUrl": "",
       "role": "manager",
       "storeId": "store_valley",
@@ -32,7 +32,7 @@
       "_id": "user_mgr_harbor",
       "name": "Elena Brooks",
       "email": "harbor.manager@greenbasket.app",
-      "passwordHash": "",
+      "passwordHash": "91a577c39b1656942b7ecea44a546a51:49456350a26a55dcdd3794ee2b607df6e8cbfd628219a64937e3f80a19bff56c3da4c574fce29794a129f4b667a0673f00435271afef2b8b122f91fec5bab8d5",
       "photoUrl": "",
       "role": "manager",
       "storeId": "store_harbor",
@@ -63,6 +63,20 @@
       "role": "admin",
       "isActive": true,
       "createdAt": "2026-12-20T07:16:41.580Z"
+    },
+    {
+      "_id": "user_mgr_cedar",
+      "name": "Rafi Ahmed",
+      "email": "cedar.manager@greenbasket.app",
+      "passwordHash": "70334ddab47c0ff787fbd48f60673ea5:fae61c21e2ea213627fb511b762b02792547487657449798e08b442b599c2f76eba159654b5af3a5d1f3e0579e02398ba61845a1e8b85179171f5b263032932e",
+      "photoUrl": "",
+      "role": "manager",
+      "storeId": "store_cedar",
+      "storeName": "Cedar Grove Roasters & Market",
+      "isActive": true,
+      "phone": "+1 (555) 612-3398",
+      "address": "105 Cedar Promenade, Eastside",
+      "createdAt": "2026-11-28T16:58:54.205Z"
     }
   ],
   "stores": [
@@ -100,6 +114,18 @@
       "rating": 4.85,
       "managerId": "user_mgr_harbor",
       "coverPhotoUrl": "/src/assets/images/hero_pantry_express_1797496520263.jpg",
+      "isActive": true
+    },
+    {
+      "_id": "store_cedar",
+      "name": "Cedar Grove Roasters & Market",
+      "slug": "cedar-grove-roasters",
+      "neighborhood": "Eastside Conservatory",
+      "description": "Small-batch matcha, cold-pressed juices, artisan dark chocolate, roasted nuts, and breakfast pantry goods.",
+      "deliveryEta": "25–40 min",
+      "rating": 4.92,
+      "managerId": "user_mgr_cedar",
+      "coverPhotoUrl": "/src/assets/images/product_cold_pressed_juice_1797921301603.jpg",
       "isActive": true
     }
   ],
@@ -391,6 +417,294 @@
         "Curated weekly kitchen bundle"
       ],
       "createdAt": "2026-12-13T07:02:21.648Z"
+    },
+    {
+      "_id": "prod_wildflower_honey",
+      "sku": "GB-PNT-113",
+      "name": "Raw Wildflower Comb Honey Jar",
+      "category": "Pantry Staples",
+      "description": "Unfiltered golden wildflower honey harvested from meadow hives, cold-strained to retain natural pollen, enzymes, and floral sweetness.",
+      "unit": "450 g jar",
+      "regularPrice": 13.5,
+      "discountedPrice": 10.9,
+      "stock": 26,
+      "storeId": "store_cedar",
+      "storeName": "Cedar Grove Roasters & Market",
+      "imageUrl": "/src/assets/images/product_wildflower_honey_1797921255761.jpg",
+      "isFeatured": true,
+      "origin": "Cedar Meadow Apiary",
+      "shelfLife": "24 months sealed",
+      "storageTip": "Keep tightly sealed at room temperature away from direct sunlight.",
+      "nutritionHighlights": [
+        "100% raw & unheated",
+        "Rich in natural enzymes & pollen",
+        "Zero added syrups"
+      ],
+      "createdAt": "2026-12-16T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_roasted_nuts",
+      "sku": "GB-SNK-114",
+      "name": "Sea-Salt Roasted Artisan Nut Medley",
+      "category": "Snacks & Nuts",
+      "description": "Crisp dry-roasted almonds, golden cashews, California walnuts, and emerald pistachios lightly tumbled with flaky Atlantic sea salt.",
+      "unit": "500 g pouch",
+      "regularPrice": 14.2,
+      "discountedPrice": 11.4,
+      "stock": 31,
+      "storeId": "store_cedar",
+      "storeName": "Cedar Grove Roasters & Market",
+      "imageUrl": "/src/assets/images/product_roasted_nuts_1797921255808.jpg",
+      "isFeatured": false,
+      "origin": "Cedar Grove Roastery",
+      "shelfLife": "6 months pantry",
+      "storageTip": "Reseal tightly after opening to keep nuts crunchy.",
+      "nutritionHighlights": [
+        "Plant protein & magnesium",
+        "Heart-healthy omega fats",
+        "Zero palm oil or sugar"
+      ],
+      "createdAt": "2026-12-16T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_ripe_mangoes",
+      "sku": "GB-PRD-115",
+      "name": "Golden Alphonso Ripe Mangoes",
+      "category": "Fresh Produce",
+      "description": "Fragrant, sun-ripened Alphonso mangoes selected for creamy saffron flesh and honey-bright sweetness—perfect for smoothies or desserts.",
+      "unit": "1.2 kg box",
+      "regularPrice": 11.8,
+      "discountedPrice": 9.25,
+      "stock": 19,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/product_ripe_mangoes_1797921256386.jpg",
+      "isFeatured": true,
+      "origin": "Suncrest Tropical Orchards",
+      "shelfLife": "4–5 days chilled once ripe",
+      "storageTip": "Ripen at room temperature; chill before slicing.",
+      "nutritionHighlights": [
+        "High Vitamin A & C",
+        "Natural dietary fiber",
+        "Hand-picked peak sweetness"
+      ],
+      "createdAt": "2026-12-17T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_artisan_pasta",
+      "sku": "GB-PNT-116",
+      "name": "Bronze-Cut Rigatoni & Tagliatelle Duo",
+      "category": "Pantry Staples",
+      "description": "Slow-dried semolina pasta extruded through traditional bronze dies so every ridge holds tomato sauces, pesto, and olive oil beautifully.",
+      "unit": "2 × 500 g",
+      "regularPrice": 9.9,
+      "discountedPrice": null,
+      "stock": 38,
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "imageUrl": "/src/assets/images/product_artisan_pasta_1797921258495.jpg",
+      "isFeatured": false,
+      "origin": "Harbor Mill Pasta Workshop",
+      "shelfLife": "18 months dry pantry",
+      "storageTip": "Store in a cool dry cabinet inside original kraft pouch.",
+      "nutritionHighlights": [
+        "100% organic durum semolina",
+        "Slow 24-hour air drying",
+        "Al dente in 9 minutes"
+      ],
+      "createdAt": "2026-12-17T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_green_tea",
+      "sku": "GB-BEV-117",
+      "name": "Ceremonial Organic Matcha Tin",
+      "category": "Beverages",
+      "description": "First-harvest shade-grown stone-milled green tea powder with vivid emerald color, silky umami finish, and clean sustained energy.",
+      "unit": "60 g tin",
+      "regularPrice": 19.8,
+      "discountedPrice": 15.9,
+      "stock": 13,
+      "storeId": "store_cedar",
+      "storeName": "Cedar Grove Roasters & Market",
+      "imageUrl": "/src/assets/images/product_green_tea_1797921257431.jpg",
+      "isFeatured": true,
+      "origin": "Uji Partner Shade Gardens",
+      "shelfLife": "12 months sealed",
+      "storageTip": "Keep refrigerated after opening to preserve vibrant color.",
+      "nutritionHighlights": [
+        "High L-theanine calm focus",
+        "Rich EGCG antioxidants",
+        "100% organic first harvest"
+      ],
+      "createdAt": "2026-12-18T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_dark_chocolate",
+      "sku": "GB-SNK-118",
+      "name": "70% Sea-Salt & Cacao Nib Dark Bar",
+      "category": "Snacks & Nuts",
+      "description": "Single-origin bean-to-bar dark chocolate studded with crunchy roasted cacao nibs and flaky mineral sea salt crystals.",
+      "unit": "2 × 100 g",
+      "regularPrice": 10.5,
+      "discountedPrice": 8.2,
+      "stock": 27,
+      "storeId": "store_cedar",
+      "storeName": "Cedar Grove Roasters & Market",
+      "imageUrl": "/src/assets/images/product_dark_chocolate_1797921256500.jpg",
+      "isFeatured": false,
+      "origin": "Eastside Craft Cacao Kitchen",
+      "shelfLife": "9 months cool pantry",
+      "storageTip": "Store at 16–20°C away from heat and moisture.",
+      "nutritionHighlights": [
+        "70% single-origin cacao",
+        "Low refined cane sugar",
+        "Vegan & soy-free"
+      ],
+      "createdAt": "2026-12-18T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_maple_granola",
+      "sku": "GB-BAK-119",
+      "name": "Maple Pecan & Cranberry Oat Granola",
+      "category": "Artisan Bakery",
+      "description": "Oven-toasted rolled oat clusters glazed in pure amber maple syrup with whole pecans, pumpkin seeds, coconut flakes, and tart cranberries.",
+      "unit": "450 g bag",
+      "regularPrice": 8.8,
+      "discountedPrice": 6.95,
+      "stock": 24,
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "imageUrl": "/src/assets/images/product_maple_granola_1797921302099.jpg",
+      "isFeatured": false,
+      "origin": "Old Mill Morning Bakehouse",
+      "shelfLife": "4 months sealed",
+      "storageTip": "Keep sealed in an airtight glass jar for crisp clusters.",
+      "nutritionHighlights": [
+        "Whole-grain rolled oats",
+        "Sweetened with pure maple",
+        "6g fiber per serving"
+      ],
+      "createdAt": "2026-12-19T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_heirloom_carrots",
+      "sku": "GB-PRD-120",
+      "name": "Rainbow Heirloom Carrots Bunch",
+      "category": "Fresh Produce",
+      "description": "Sweet purple, golden, cream, and orange heirloom carrots pulled fresh with lush leafy tops—outstanding roasted with olive oil and thyme.",
+      "unit": "750 g bunch",
+      "regularPrice": 5.4,
+      "discountedPrice": 4.2,
+      "stock": 32,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/product_heirloom_carrots_1797921303092.jpg",
+      "isFeatured": false,
+      "origin": "North Valley Sandy Loam Plot",
+      "shelfLife": "10 days chilled",
+      "storageTip": "Trim greens before storing roots wrapped in damp towel.",
+      "nutritionHighlights": [
+        "Rich beta-carotene & anthocyanins",
+        "Crisp garden sweetness",
+        "Unpeeled organic skin"
+      ],
+      "createdAt": "2026-12-19T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_cold_pressed_juice",
+      "sku": "GB-BEV-121",
+      "name": "Cold-Pressed Greens & Ginger Juice Duo",
+      "category": "Beverages",
+      "description": "Pair of raw hydraulic-pressed glass bottles: vibrant kale-apple-cucumber green elixir and warming carrot-turmeric-ginger tonic.",
+      "unit": "2 × 350 ml",
+      "regularPrice": 11.4,
+      "discountedPrice": 8.9,
+      "stock": 17,
+      "storeId": "store_cedar",
+      "storeName": "Cedar Grove Roasters & Market",
+      "imageUrl": "/src/assets/images/product_cold_pressed_juice_1797921301603.jpg",
+      "isFeatured": false,
+      "origin": "Cedar Press Bar",
+      "shelfLife": "4 days refrigerated",
+      "storageTip": "Keep strictly chilled; shake gently before pouring.",
+      "nutritionHighlights": [
+        "Never pasteurized or diluted",
+        "Zero added sugar",
+        "Pressed fresh every morning"
+      ],
+      "createdAt": "2026-12-20T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_olive_oil_bottle",
+      "sku": "GB-PNT-122",
+      "name": "Early-Harvest Extra Virgin Olive Oil",
+      "category": "Pantry Staples",
+      "description": "Peppery, grassy single-estate cold-pressed extra virgin olive oil bottled in UV-protective dark green glass for salads and dipping.",
+      "unit": "500 ml bottle",
+      "regularPrice": 16.9,
+      "discountedPrice": 13.5,
+      "stock": 21,
+      "storeId": "store_harbor",
+      "storeName": "Harbor Pantry & Organics",
+      "imageUrl": "/src/assets/images/product_olive_oil_bottle_1797921301899.jpg",
+      "isFeatured": false,
+      "origin": "Coastal Grove Press",
+      "shelfLife": "18 months cool dark pantry",
+      "storageTip": "Keep away from stovetop heat and replace cork tightly.",
+      "nutritionHighlights": [
+        "Cold-pressed first harvest",
+        "High oleocanthal polyphenols",
+        "Monounsaturated heart fats"
+      ],
+      "createdAt": "2026-12-20T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_farm_eggs",
+      "sku": "GB-DRY-123",
+      "name": "Heritage Pasture-Raised Egg Dozen",
+      "category": "Dairy & Eggs",
+      "description": "Speckled brown, cream, and pale blue heirloom eggs laid by free-foraging hens fed organic grains and fresh pasture clover.",
+      "unit": "12 eggs",
+      "regularPrice": 7.4,
+      "discountedPrice": 5.9,
+      "stock": 28,
+      "storeId": "store_valley",
+      "storeName": "Valley Creamery & Bakery",
+      "imageUrl": "/src/assets/images/product_farm_eggs_1797921302581.jpg",
+      "isFeatured": false,
+      "origin": "Old Mill Open Pasture Coop",
+      "shelfLife": "21 days refrigerated",
+      "storageTip": "Store inside original carton on middle fridge shelf.",
+      "nutritionHighlights": [
+        "Deep amber Omega-3 yolks",
+        "7g complete protein per egg",
+        "Certified humane pasture"
+      ],
+      "createdAt": "2026-12-21T16:58:54.205Z"
+    },
+    {
+      "_id": "prod_organic_apples",
+      "sku": "GB-PRD-124",
+      "name": "Crisp Honeycrisp Orchard Apples",
+      "category": "Fresh Produce",
+      "description": "Juicy, explosively crisp crimson-gold Honeycrisp apples hand-harvested from high-elevation trees for balanced sweet-tart crunch.",
+      "unit": "1.5 kg bag",
+      "regularPrice": 7.6,
+      "discountedPrice": 5.95,
+      "stock": 46,
+      "storeId": "store_meadowbrook",
+      "storeName": "Meadowbrook Farm",
+      "imageUrl": "/src/assets/images/product_organic_apples_1797921304603.jpg",
+      "isFeatured": false,
+      "origin": "Meadowbrook High Ridge Orchard",
+      "shelfLife": "14–21 days chilled",
+      "storageTip": "Refrigerate in crisper drawer to maintain peak snap.",
+      "nutritionHighlights": [
+        "Rich in soluble pectin fiber",
+        "Zero synthetic wax glaze",
+        "Locally picked this week"
+      ],
+      "createdAt": "2026-12-21T16:58:54.205Z"
     }
   ],
   "carts": {
@@ -661,6 +975,28 @@
       "expiresAt": "2028-12-31T23:59:59.000Z",
       "isActive": true,
       "createdAt": "2026-12-05T07:02:21.648Z"
+    },
+    {
+      "_id": "coup_fresh20",
+      "code": "FRESH20",
+      "discountPercent": 20,
+      "minOrderAmount": 55,
+      "maxUses": 150,
+      "usedCount": 5,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "isActive": true,
+      "createdAt": "2026-12-14T16:58:54.205Z"
+    },
+    {
+      "_id": "coup_weekend5",
+      "code": "WEEKEND5",
+      "discountPercent": 5,
+      "minOrderAmount": 15,
+      "maxUses": 1000,
+      "usedCount": 23,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "isActive": true,
+      "createdAt": "2026-12-17T16:58:54.205Z"
     }
   ],
   "reviews": [
@@ -703,6 +1039,66 @@
       "rating": 5,
       "comment": "Crisp hearth crust with a tender open crumb, and the raw wildflower honey tastes incredible.",
       "createdAt": "2026-12-18T07:02:21.648Z"
+    },
+    {
+      "_id": "rev_5",
+      "productId": "prod_wildflower_honey",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Rich floral aroma—amazing drizzled over Greek yogurt and morning oats.",
+      "createdAt": "2026-12-20T16:58:54.205Z"
+    },
+    {
+      "_id": "rev_6",
+      "productId": "prod_ripe_mangoes",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Sweet, zero fiber strings, and arrived perfectly cushioned in the box.",
+      "createdAt": "2026-12-21T16:58:54.205Z"
+    },
+    {
+      "_id": "rev_7",
+      "productId": "prod_green_tea",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Vibrant emerald color and smooth finish with zero bitterness.",
+      "createdAt": "2026-12-21T16:58:54.205Z"
+    },
+    {
+      "_id": "rev_8",
+      "productId": "prod_maple_granola",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 4,
+      "comment": "Super crunchy pecan clusters and not overly sweet.",
+      "createdAt": "2026-12-21T16:58:54.205Z"
+    },
+    {
+      "_id": "rev_9",
+      "productId": "prod_farm_eggs",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Bright orange yolks and every single egg arrived spotless.",
+      "createdAt": "2026-12-21T16:58:54.205Z"
+    },
+    {
+      "_id": "rev_10",
+      "productId": "prod_organic_apples",
+      "userId": "user_cust_demo",
+      "userName": "Amina Chowdhury",
+      "userPhoto": "",
+      "rating": 5,
+      "comment": "Classic Honeycrisp snap and super juicy—already reordering next week.",
+      "createdAt": "2026-12-21T16:58:54.205Z"
     }
   ],
   "wishlists": [
