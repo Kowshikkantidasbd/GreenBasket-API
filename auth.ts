@@ -400,8 +400,8 @@ export const auth = betterAuth({
   advanced: {
     defaultCookieAttributes: {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      sameSite: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL) ? 'none' : 'lax',
     },
   },
 });
@@ -499,7 +499,7 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 }
 
 export function shouldUseSecureCookie(req?: Request): boolean {
-  if (process.env.NODE_ENV === 'production') return true;
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) return true;
   if (!req) return false;
   const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
   return Boolean(req.secure || proto === 'https');
