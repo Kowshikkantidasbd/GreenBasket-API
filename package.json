@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "tsx ./index.ts",
     "start": "tsx ./index.ts",
-    "test": "tsx --test ./analytics.test.ts"
+    "test": "tsx --test ./analytics.test.ts ./pricing.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
