@@ -5,8 +5,8 @@
   "type": "module",
   "description": "GreenBasket Node.js + Express + BetterAuth + CORS backend service",
   "scripts": {
-    "dev": "tsx ../server.ts",
-    "start": "tsx ../server.ts",
+    "dev": "tsx ./index.ts",
+    "start": "tsx ./index.ts",
     "test": "tsx --test ./analytics.test.ts"
   },
   "dependencies": {
@@ -18,8 +18,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongodb": "^7.10.1",
     "multer": "^2.5.0",
-    "stripe": "^23.4.0",
-    "vite": "^8.3.0"
+    "stripe": "^23.4.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
