@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MongoClient, type Db, type AnyBulkWriteOperation } from 'mongodb';
@@ -510,7 +511,9 @@ export interface DatabaseSchema {
 }
 
 const BACKEND_DIR = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(BACKEND_DIR, 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'greenbasket-data')
+  : path.join(BACKEND_DIR, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'greenbasket.json');
 
 const LEGACY_SVG_UPGRADES: Record<string, string> = {
@@ -1769,8 +1772,12 @@ export function getStorageEngine(): 'mongodb' | 'local-json' {
 
 export function getDb(): DatabaseSchema {
   if (dbCache) return dbCache;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+  } catch {
+    // Read-only filesystem fallback (serverless with in-memory/MongoDB state)
   }
   if (fs.existsSync(DATA_FILE)) {
     try {
@@ -1801,15 +1808,20 @@ export function getDb(): DatabaseSchema {
 export function saveDb(db: DatabaseSchema): void {
   dbCache = db;
   catalogRevision += 1;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${DATA_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpFile, DATA_FILE);
-
   if (activeEngine === 'mongodb') {
     queueMongoSync(db);
+  }
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpFile, DATA_FILE);
+  } catch (err) {
+    if (activeEngine !== 'mongodb') {
+      console.warn('Could not persist local JSON database:', (err as Error).message);
+    }
   }
 }
 
