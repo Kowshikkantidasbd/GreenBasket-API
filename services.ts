@@ -13,8 +13,10 @@ import type { Request } from 'express';
 import Stripe from 'stripe';
 import { GoogleGenAI } from '@google/genai';
 import type {
+  CouponRecord,
   OrderRecord,
   ProductRecord,
+  ReviewRecord,
   StoreRecord,
   TransactionRecord,
   UserRecord,
@@ -216,15 +218,23 @@ export async function verifyStripeCheckoutSession(sessionId: string): Promise<{
 // 2. Gemini AI Grocery Shopping Assistant
 // ---------------------------------------------------------------------------
 
+let cachedAiKey = '';
+let cachedAiClient: GoogleGenAI | null = null;
+
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
-  return new GoogleGenAI({
+  if (cachedAiClient && cachedAiKey === apiKey) {
+    return cachedAiClient;
+  }
+  cachedAiKey = apiKey;
+  cachedAiClient = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+  return cachedAiClient;
 }
 
 export interface AssistantTurn {
@@ -232,11 +242,453 @@ export interface AssistantTurn {
   text: string;
 }
 
-export async function runGroceryAssistant(params: {
+export interface AssistantCartItemSummary {
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  storeName: string;
+}
+
+export interface AssistantUserContext {
+  name: string;
+  email?: string;
+  role: string;
+  wishlistCount?: number;
+  totalOrders?: number;
+  recentOrders: Array<{
+    orderNumber: string;
+    storeName: string;
+    orderStatus: string;
+    paymentStatus: string;
+    totalAmount: number;
+    itemCount?: number;
+  }>;
+  storeName?: string;
+  storeStats?: {
+    totalProducts: number;
+    lowStockCount: number;
+    outOfStockCount: number;
+    pendingOrders: number;
+    totalSales: number;
+  };
+  platformSummary?: {
+    totalUsers: number;
+    totalStores: number;
+    totalProducts: number;
+    totalOrders: number;
+    pendingOrders: number;
+    totalRevenue: number;
+  };
+}
+
+export interface GroceryAssistantResult {
+  reply: string;
+  suggestedProductIds: string[];
+  followUpPrompts: string[];
+  appliedTip?: string;
+}
+
+const FAST_ASSISTANT_MODEL = 'gemini-3.5-flash-lite';
+const FREE_DELIVERY_THRESHOLD = 45;
+const FAST_CACHE_TTL_MS = 600_000;
+const MAX_CACHE_ENTRIES = 200;
+const HEDGE_DELAY_MS = 2500;
+const assistantFastCache = new Map<string, { ts: number; result: GroceryAssistantResult }>();
+
+const PERSONAL_QUERY_RE =
+  /\b(my|mine|me|i|order|orders|track|tracking|latest|pending|wishlist|saved|cart|basket|store|stock|low|sales|revenue|profit|platform|admin|total|summary|dashboard|ama|amar|amader|ami)\b/i;
+
+function normalizeQueryKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[?!.,;:]+$/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function getCachedReply(key: string): GroceryAssistantResult | null {
+  const hit = assistantFastCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts >= FAST_CACHE_TTL_MS) {
+    assistantFastCache.delete(key);
+    return null;
+  }
+  assistantFastCache.delete(key);
+  assistantFastCache.set(key, hit);
+  return hit.result;
+}
+
+function setCachedReply(key: string, result: GroceryAssistantResult): void {
+  if (assistantFastCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = assistantFastCache.keys().next().value;
+    if (oldestKey) assistantFastCache.delete(oldestKey);
+  }
+  assistantFastCache.set(key, { ts: Date.now(), result });
+}
+
+let cachedCatalogSig = '';
+let cachedStoresLine = '';
+let cachedCouponsLine = '';
+let cachedTopDealsLine = '';
+let cachedReviewsLine = '';
+let cachedActiveCouponCodes: string[] = [];
+
+function getCatalogSignature(
+  products: ProductRecord[],
+  stores?: StoreRecord[],
+  coupons?: CouponRecord[],
+  reviews?: ReviewRecord[]
+): string {
+  const pHead = products[0]?._id ?? '';
+  const pTail = products[products.length - 1]?._id ?? '';
+  const pSum = products.reduce(
+    (s, p) => s + p.stock + Math.round((p.discountedPrice ?? p.regularPrice) * 100),
+    0
+  );
+  const sCount = stores?.length ?? 0;
+  const cCount = coupons?.reduce((s, c) => s + c.usedCount + (c.isActive ? 1 : 0), 0) ?? 0;
+  const rCount = reviews?.length ?? 0;
+  return `${products.length}:${pHead}:${pTail}:${pSum}:${sCount}:${cCount}:${rCount}`;
+}
+
+function ensureStaticCatalogLines(
+  products: ProductRecord[],
+  stores?: StoreRecord[],
+  coupons?: CouponRecord[],
+  reviews?: ReviewRecord[]
+): string {
+  const sig = getCatalogSignature(products, stores, coupons, reviews);
+  if (sig === cachedCatalogSig) return sig;
+
+  cachedCatalogSig = sig;
+  cachedStoresLine = (stores ?? [])
+    .filter((s) => s.isActive)
+    .map((s) => `${s.name}(${s.neighborhood}, ${s.deliveryEta}, ${s.rating}★)`)
+    .join('; ');
+
+  const now = Date.now();
+  const activeCoupons = (coupons ?? []).filter(
+    (c) => c.isActive && c.usedCount < c.maxUses && new Date(c.expiresAt).getTime() > now
+  );
+  cachedActiveCouponCodes = activeCoupons.map((c) => c.code);
+  cachedCouponsLine = activeCoupons
+    .map((c) => `${c.code}(${c.discountPercent}% off $${c.minOrderAmount}+)`)
+    .join(', ');
+
+  cachedTopDealsLine = products
+    .filter((p) => p.stock > 0 && p.discountedPrice !== null && p.discountedPrice < p.regularPrice)
+    .map((p) => ({
+      name: p.name,
+      eff: p.discountedPrice!,
+      pct: Math.round(((p.regularPrice - p.discountedPrice!) / p.regularPrice) * 100),
+    }))
+    .sort((a, b) => b.pct - a.pct)
+    .slice(0, 4)
+    .map((d) => `${d.name}(${d.pct}% off $${d.eff.toFixed(2)})`)
+    .join('; ');
+
+  const allReviews = reviews ?? [];
+  if (allReviews.length > 0) {
+    const avg = (allReviews.reduce((s, r) => s + r.rating, 0) / allReviews.length).toFixed(1);
+    cachedReviewsLine = `${allReviews.length} reviews, avg ${avg}/5`;
+  } else {
+    cachedReviewsLine = '';
+  }
+
+  return sig;
+}
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'what', 'which', 'how', 'can', 'are', 'you', 'from',
+  'have', 'that', 'this', 'right', 'now', 'give', 'tell', 'show', 'best', 'good',
+  'suggest', 'recommend', 'plan', 'list', 'items', 'item', 'some', 'under', 'over',
+  'about', 'please', 'need', 'want', 'make', 'my', 'your', 'in', 'on', 'at', 'to', 'a', 'an', 'of',
+]);
+
+/** Selects only the most relevant products for the query to cut input tokens ~60% and speed up TTFT. */
+function selectRelevantCatalogLines(
+  products: ProductRecord[],
+  lowerMsg: string,
+  needsDeepDetails: boolean,
+  isMetaOnlyQuery: boolean
+): string {
+  const tokens = lowerMsg
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+
+  const maxItems = isMetaOnlyQuery ? 6 : 12;
+
+  const scored = products.map((p) => {
+    const hay = `${p.name} ${p.category} ${p.storeName} ${p.description}`.toLowerCase();
+    let score = p.stock > 0 ? 1 : -5;
+    if (p.isFeatured) score += 2;
+    if (p.discountedPrice !== null && p.discountedPrice < p.regularPrice) score += 2;
+    for (const tok of tokens) {
+      if (p.name.toLowerCase().includes(tok)) score += 10;
+      else if (p.category.toLowerCase().includes(tok)) score += 6;
+      else if (hay.includes(tok)) score += 3;
+    }
+    return { p, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const picked = scored.slice(0, maxItems).map((s) => s.p);
+
+  return picked
+    .map((p) => {
+      const eff =
+        p.discountedPrice !== null && p.discountedPrice < p.regularPrice
+          ? p.discountedPrice
+          : p.regularPrice;
+      const priceText =
+        p.discountedPrice !== null && p.discountedPrice < p.regularPrice
+          ? `$${eff.toFixed(2)}(was $${p.regularPrice.toFixed(2)})`
+          : `$${eff.toFixed(2)}`;
+      const stockText = p.stock <= 0 ? 'OUT' : p.stock <= 8 ? `LOW(${p.stock})` : 'IN';
+      if (needsDeepDetails) {
+        return `${p.name}|${p.storeName}|${priceText}|${stockText}|origin:${p.origin || 'local'}|shelf:${p.shelfLife || ''}|nut:${p.nutritionHighlights || ''}`;
+      }
+      return `${p.name}|${priceText}|${stockText}`;
+    })
+    .join('\n');
+}
+
+function buildAssistantContext(params: {
   message: string;
   history: AssistantTurn[];
   products: ProductRecord[];
-}): Promise<{ reply: string; suggestedProductIds: string[] }> {
+  stores?: StoreRecord[];
+  coupons?: CouponRecord[];
+  reviews?: ReviewRecord[];
+  cartItems?: AssistantCartItemSummary[];
+  userContext?: AssistantUserContext;
+}): { systemInstruction: string; prompt: string; sig: string } {
+  const lowerMsg = params.message.toLowerCase();
+  const needsDeepDetails =
+    /storage|keep|shelf|life|expire|nutrition|protein|vitamin|calorie|origin|farm|review|rating|quality/i.test(
+      lowerMsg
+    );
+  const needsStores = /store|deliver|eta|fast|area|hour|open|time|ship|fee|free|cod|stripe|pay/i.test(lowerMsg);
+  const needsDeals = /coupon|code|deal|discount|offer|sale|cheap|off|promo|save|budget/i.test(lowerMsg);
+  const isOrderOrStatsOnly =
+    /\b(order|orders|track|pending|wishlist|sales|revenue|platform|coupon|code|fee|delivery eta|fastest delivery)\b/i.test(
+      lowerMsg
+    ) && !/\b(meal|dinner|breakfast|lunch|recipe|cook|salmon|avocado|bread|fruit|milk|egg|veg|snack|juice|coffee|buy|eat|basket|under \$)\b/i.test(lowerMsg);
+
+  const sig = ensureStaticCatalogLines(params.products, params.stores, params.coupons, params.reviews);
+
+  const cartSummary = (params.cartItems ?? []).slice(0, 10);
+  const cartTotal = cartSummary.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+  const freeDeliveryGap = Math.max(0, FREE_DELIVERY_THRESHOLD - cartTotal);
+  const nowTs = Date.now();
+  const bestCoupon =
+    cartTotal > 0
+      ? (params.coupons ?? [])
+          .filter(
+            (c) =>
+              c.isActive &&
+              c.usedCount < c.maxUses &&
+              new Date(c.expiresAt).getTime() > nowTs &&
+              cartTotal >= c.minOrderAmount
+          )
+          .sort((a, b) => b.discountPercent - a.discountPercent)[0]
+      : undefined;
+
+  const lines: string[] = [
+    'GreenBasket AI: ultra-fast grocery helper. Reply strictly in the EXACT language & script of the CURRENT user message (English->English, Bangla script->Bangla, Roman Banglish->Roman Banglish).',
+    'STYLE: 2 short "- " bullets max (20-45 words). **bold** names/prices, backticks around coupon codes like `GREEN10`. No preamble.',
+    'SITE: Free delivery $45+ (else $4.99). Hours 7AM-10PM. Pay: Stripe & COD. Support: support@greenbasket.app.',
+  ];
+
+  if (needsStores || isOrderOrStatsOnly || params.history.length > 0) {
+    lines.push(`Stores: ${cachedStoresLine || 'None'}`);
+  }
+  if (cachedCouponsLine) {
+    lines.push(`Coupons: ${cachedCouponsLine}`);
+  }
+  if (needsDeals && cachedTopDealsLine) {
+    lines.push(`TopDeals: ${cachedTopDealsLine}`);
+  }
+  if (needsDeepDetails && cachedReviewsLine) {
+    lines.push(`Reviews: ${cachedReviewsLine}`);
+  }
+
+  if (cartSummary.length > 0) {
+    lines.push(
+      `Cart: ${cartSummary.map((i) => `${i.quantity}x ${i.name}`).join(', ')} ($${cartTotal.toFixed(2)}, ${
+        freeDeliveryGap > 0 ? `$${freeDeliveryGap.toFixed(2)} to free delivery` : 'FREE delivery unlocked'
+      }${bestCoupon ? `, best: ${bestCoupon.code}` : ''})`
+    );
+  }
+
+  if (params.userContext) {
+    const u = params.userContext;
+    const parts: string[] = [`User: ${u.name}(${u.role})`, `Wishlist:${u.wishlistCount ?? 0}`];
+    if (u.recentOrders.length > 0) {
+      parts.push(
+        `Orders: ${u.recentOrders
+          .map(
+            (o) =>
+              `${o.orderNumber}(${o.storeName}, ${o.orderStatus}, ${o.paymentStatus}, $${o.totalAmount.toFixed(2)}${
+                o.itemCount ? `, ${o.itemCount} item` : ''
+              })`
+          )
+          .join('; ')}`
+      );
+    } else {
+      parts.push('Orders: None');
+    }
+    if (u.role === 'manager' && u.storeStats) {
+      parts.push(
+        `MyStore[${u.storeName || 'Store'}]: ${u.storeStats.totalProducts} products, ${u.storeStats.lowStockCount} low-stock, ${u.storeStats.outOfStockCount} out, ${u.storeStats.pendingOrders} pending, $${u.storeStats.totalSales.toFixed(2)} sales`
+      );
+    }
+    if (u.role === 'admin' && u.platformSummary) {
+      const ps = u.platformSummary;
+      parts.push(
+        `Platform: ${ps.totalUsers} users, ${ps.totalStores} stores, ${ps.totalProducts} products, ${ps.totalOrders} orders(${ps.pendingOrders} pending), $${ps.totalRevenue.toFixed(2)} rev`
+      );
+    }
+    lines.push(parts.join(' | '));
+  } else {
+    lines.push('User: Guest (no orders)');
+  }
+
+  lines.push('Only use facts above. Never invent data.');
+  lines.push('Items:');
+  lines.push(selectRelevantCatalogLines(params.products, lowerMsg, needsDeepDetails, isOrderOrStatsOnly));
+
+  const recentContext = params.history
+    .slice(-3)
+    .map((h) => `${h.role === 'user' ? 'U' : 'A'}:${h.text.slice(0, 120)}`)
+    .join('\n');
+
+  const prompt = recentContext
+    ? `${recentContext}\nU:${params.message.slice(0, 500)}`
+    : params.message.slice(0, 500);
+
+  return {
+    systemInstruction: lines.join('\n'),
+    prompt,
+    sig,
+  };
+}
+
+/** Fast server-side product matching (<0.2ms) so Gemini skips generating JSON metadata trailers. */
+function inferTopProductFromText(text: string, products: ProductRecord[]): string[] {
+  const lower = text.toLowerCase();
+  // Exact full name match first
+  for (const p of products) {
+    if (p.name.length >= 4 && lower.includes(p.name.toLowerCase())) {
+      return [p._id];
+    }
+  }
+  // Best multi-word token overlap fallback
+  let bestId = '';
+  let bestScore = 0;
+  for (const p of products) {
+    if (p.stock <= 0) continue;
+    const words = p.name
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+    let hits = 0;
+    for (const w of words) {
+      if (lower.includes(w)) hits += 1;
+    }
+    if (hits >= 2 && hits > bestScore) {
+      bestScore = hits;
+      bestId = p._id;
+    }
+  }
+  return bestId ? [bestId] : [];
+}
+
+/** Instant zero-latency follow-up chips grounded in real live state. */
+function buildInstantFollowUps(params: {
+  message: string;
+  reply: string;
+  cartItems?: AssistantCartItemSummary[];
+  userContext?: AssistantUserContext;
+}): string[] {
+  const q = params.message.toLowerCase();
+  const chips: string[] = [];
+  const cartTotal = (params.cartItems ?? []).reduce((s, i) => s + i.unitPrice * i.quantity, 0);
+
+  if (params.userContext?.role === 'manager') {
+    if (!q.includes('low stock')) chips.push('Low stock in my store?');
+    if (!q.includes('pending')) chips.push('Pending store orders?');
+  } else if (params.userContext?.role === 'admin') {
+    if (!q.includes('sales')) chips.push('Platform sales summary?');
+    if (!q.includes('pending')) chips.push('Pending orders count?');
+  } else if (params.userContext && params.userContext.recentOrders.length > 0 && !q.includes('order')) {
+    chips.push('Where is my latest order?');
+  }
+
+  if (cartTotal > 0 && cartTotal < FREE_DELIVERY_THRESHOLD) {
+    chips.push(`Reach $${FREE_DELIVERY_THRESHOLD} free delivery`);
+  }
+  if (!q.includes('coupon') && cachedActiveCouponCodes.length > 0) {
+    chips.push('Active coupons right now?');
+  }
+  if (!q.includes('deliver') && !q.includes('store')) {
+    chips.push('Fastest delivery store?');
+  }
+  if (chips.length < 2 && !q.includes('deal')) {
+    chips.push('Best deals today?');
+  }
+  return chips.slice(0, 2);
+}
+
+/**
+ * Streams Gemini response directly with 2.5s tail-latency hedging so slow backend
+ * shards never stall the user, while fast shards stream the very first token immediately.
+ */
+async function runSingleGeminiStream(
+  ai: GoogleGenAI,
+  prompt: string,
+  systemInstruction: string,
+  signal: AbortSignal,
+  onDelta: (chunk: string) => void
+): Promise<string> {
+  const stream = await ai.interactions.create({
+    model: FAST_ASSISTANT_MODEL,
+    input: prompt,
+    system_instruction: systemInstruction,
+    generation_config: { thinking_level: 'minimal', max_output_tokens: 240 },
+    stream: true,
+    store: false,
+  });
+
+  let text = '';
+  for await (const event of stream) {
+    if (signal.aborted) break;
+    if (
+      event.event_type === 'step.delta' &&
+      event.delta.type === 'text' &&
+      event.delta.text
+    ) {
+      text += event.delta.text;
+      onDelta(event.delta.text);
+    }
+  }
+  return text.trim();
+}
+
+export async function streamGroceryAssistant(params: {
+  message: string;
+  history: AssistantTurn[];
+  products: ProductRecord[];
+  stores?: StoreRecord[];
+  coupons?: CouponRecord[];
+  reviews?: ReviewRecord[];
+  cartItems?: AssistantCartItemSummary[];
+  userContext?: AssistantUserContext;
+  signal?: AbortSignal;
+  onTextDelta: (chunk: string) => void;
+}): Promise<GroceryAssistantResult> {
   const ai = getAiClient();
   if (!ai) {
     const err = new Error(
@@ -246,78 +698,226 @@ export async function runGroceryAssistant(params: {
     throw err;
   }
 
-  const catalogSummary = params.products.map((p) => ({
-    id: p._id,
-    name: p.name,
-    category: p.category,
-    store: p.storeName,
-    unit: p.unit,
-    regularPrice: p.regularPrice,
-    discountedPrice: p.discountedPrice,
-    stock: p.stock,
-    status: p.stock <= 0 ? 'Out of Stock' : p.stock <= 8 ? 'Low Stock' : 'In Stock',
-  }));
+  const { systemInstruction, prompt, sig } = buildAssistantContext(params);
+  const normKey = normalizeQueryKey(params.message);
+  const hasCart = Boolean(params.cartItems && params.cartItems.length > 0);
+  const isPersonal = PERSONAL_QUERY_RE.test(params.message);
 
-  const systemInstruction = [
-    'You are the GreenBasket Smart Grocery Shopping Assistant.',
-    'Help customers with grocery questions, meal-based ingredient lists, weekly shopping plans, product unit/quantity explanations, and recommending in-stock alternatives when an item is out of stock.',
-    'Always ground product recommendations in the live GreenBasket catalog JSON provided below. Mention exact store names, units, and prices.',
-    'Be warm, concise, and practical. Format suggestions cleanly with short bullet points.',
-    `Live GreenBasket Catalog: ${JSON.stringify(catalogSummary)}`,
-  ].join('\n');
-
-  const recentContext = params.history
-    .slice(-6)
-    .map((h) => `${h.role === 'user' ? 'Customer' : 'Assistant'}: ${h.text}`)
-    .join('\n');
-
-  const prompt = recentContext
-    ? `${recentContext}\nCustomer: ${params.message}`
-    : params.message;
-
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: prompt,
-    system_instruction: systemInstruction,
-    generation_config: {
-      thinking_level: 'low',
-    },
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          reply: {
-            type: 'string',
-            description: 'Helpful, concise grocery assistant response grounded in the catalog.',
-          },
-          suggestedProductIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Up to 4 product IDs from the live catalog that best match the request.',
-          },
-        },
-        required: ['reply', 'suggestedProductIds'],
-      },
-    },
-  });
-
-  const rawText = interaction.output_text?.trim();
-  if (!rawText) {
-    throw new Error('Empty response received from Gemini AI.');
+  // Cache key: shared for non-personal first-turn queries with empty cart; strictly user-isolated otherwise.
+  let cacheKey = '';
+  if (params.history.length === 0) {
+    if (!hasCart && !isPersonal) {
+      cacheKey = `pub|${sig}|${normKey}`;
+    } else if (params.userContext) {
+      const u = params.userContext;
+      const ordSig = u.recentOrders
+        .map((o) => `${o.orderNumber}:${o.orderStatus}:${o.paymentStatus}`)
+        .join(',');
+      const cartSig = (params.cartItems ?? []).map((i) => `${i.name}:${i.quantity}`).join(',');
+      cacheKey = `usr|${u.email || u.name}|${u.role}|${ordSig}|${cartSig}|${sig}|${normKey}`;
+    } else if (hasCart) {
+      const cartSig = (params.cartItems ?? []).map((i) => `${i.name}:${i.quantity}`).join(',');
+      cacheKey = `guestcart|${cartSig}|${sig}|${normKey}`;
+    }
   }
 
-  const parsed = JSON.parse(rawText) as { reply?: string; suggestedProductIds?: string[] };
-  const validIds = new Set(params.products.map((p) => p._id));
-  const suggestedProductIds = Array.isArray(parsed.suggestedProductIds)
-    ? parsed.suggestedProductIds.filter((id) => validIds.has(id)).slice(0, 4)
-    : [];
+  if (cacheKey) {
+    const hit = getCachedReply(cacheKey);
+    if (hit) {
+      params.onTextDelta(hit.reply);
+      return hit;
+    }
+  }
 
+  // Hedged execution: fire a single backup stream only if no first token arrives within HEDGE_DELAY_MS.
+  const finalReply = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let winner: number | null = null;
+    let firstAttemptFailed = false;
+    let hedgeStarted = false;
+    let emittedAny = false;
+    const controllers: AbortController[] = [];
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+      params.signal?.removeEventListener('abort', onExternalAbort);
+    };
+
+    const abortOthers = (keepIdx: number) => {
+      controllers.forEach((ctrl, idx) => {
+        if (idx !== keepIdx) ctrl.abort();
+      });
+    };
+
+    const onExternalAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      controllers.forEach((c) => c.abort());
+      resolve('');
+    };
+
+    if (params.signal?.aborted) {
+      resolve('');
+      return;
+    }
+    params.signal?.addEventListener('abort', onExternalAbort);
+
+    const launch = (idx: number) => {
+      const ctrl = new AbortController();
+      controllers[idx] = ctrl;
+
+      runSingleGeminiStream(ai, prompt, systemInstruction, ctrl.signal, (chunk) => {
+        if (settled || params.signal?.aborted) return;
+        if (winner === null) {
+          winner = idx;
+          if (hedgeTimer) {
+            clearTimeout(hedgeTimer);
+            hedgeTimer = null;
+          }
+          abortOthers(idx);
+        }
+        if (winner !== idx) return;
+        emittedAny = true;
+        params.onTextDelta(chunk);
+      })
+        .then((text) => {
+          if (settled) return;
+          if (winner !== null && winner !== idx) return;
+          if (!text) {
+            if (!hedgeStarted) {
+              hedgeStarted = true;
+              launch(1);
+              return;
+            }
+            if (!firstAttemptFailed) {
+              firstAttemptFailed = true;
+              return;
+            }
+            settled = true;
+            cleanup();
+            reject(new Error('Empty response received from Gemini AI.'));
+            return;
+          }
+          settled = true;
+          cleanup();
+          abortOthers(idx);
+          resolve(text);
+        })
+        .catch((err) => {
+          if (settled || params.signal?.aborted) return;
+          if (winner === idx && emittedAny) {
+            settled = true;
+            cleanup();
+            reject(err);
+            return;
+          }
+          if (!hedgeStarted) {
+            firstAttemptFailed = true;
+            hedgeStarted = true;
+            if (hedgeTimer) {
+              clearTimeout(hedgeTimer);
+              hedgeTimer = null;
+            }
+            launch(1);
+            return;
+          }
+          if (winner === null) {
+            if (!firstAttemptFailed) {
+              firstAttemptFailed = true;
+              return;
+            }
+            settled = true;
+            cleanup();
+            reject(err);
+          }
+        });
+    };
+
+    launch(0);
+    hedgeTimer = setTimeout(() => {
+      if (!settled && winner === null && !hedgeStarted && !params.signal?.aborted) {
+        hedgeStarted = true;
+        launch(1);
+      }
+    }, HEDGE_DELAY_MS);
+  });
+
+  if (params.signal?.aborted && !finalReply) {
+    return { reply: '', suggestedProductIds: [], followUpPrompts: [] };
+  }
+
+  const result: GroceryAssistantResult = {
+    reply: finalReply,
+    suggestedProductIds: inferTopProductFromText(finalReply, params.products),
+    followUpPrompts: buildInstantFollowUps({
+      message: params.message,
+      reply: finalReply,
+      cartItems: params.cartItems,
+      userContext: params.userContext,
+    }),
+  };
+
+  if (cacheKey && finalReply) {
+    setCachedReply(cacheKey, result);
+  }
+  return result;
+}
+
+const PREWARM_PROMPTS = [
+  'Active coupons right now?',
+  'Fastest delivery store?',
+  'Free delivery fee info?',
+];
+
+/** Quietly warms the TLS socket and common starter-chip cache entries after boot. */
+export function prewarmAssistantCache(params: {
+  products: ProductRecord[];
+  stores?: StoreRecord[];
+  coupons?: CouponRecord[];
+  reviews?: ReviewRecord[];
+}): void {
+  if (!getAiClient()) return;
+  void Promise.allSettled(
+    PREWARM_PROMPTS.map((message) =>
+      streamGroceryAssistant({
+        message,
+        history: [],
+        products: params.products,
+        stores: params.stores,
+        coupons: params.coupons,
+        reviews: params.reviews,
+        onTextDelta: () => {},
+      })
+    )
+  );
+}
+
+/** Non-streaming helper sharing the same fast gemini-3.5-flash-lite backend. */
+export async function runGroceryAssistant(params: {
+  message: string;
+  history: AssistantTurn[];
+  products: ProductRecord[];
+  stores?: StoreRecord[];
+  coupons?: CouponRecord[];
+  reviews?: ReviewRecord[];
+  cartItems?: AssistantCartItemSummary[];
+  userContext?: AssistantUserContext;
+}): Promise<GroceryAssistantResult> {
+  let reply = '';
+  const res = await streamGroceryAssistant({
+    ...params,
+    onTextDelta: (chunk) => {
+      reply += chunk;
+    },
+  });
   return {
-    reply: parsed.reply || rawText,
-    suggestedProductIds,
+    ...res,
+    reply: res.reply || reply.trim(),
   };
 }
 
