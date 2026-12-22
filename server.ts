@@ -5,13 +5,14 @@
  * - Health & Public Config:  /api/health, /api/auth/providers, /api/payments/config
  * - Image Upload (ImgBB):    POST /api/upload (manager/admin only)
  * - Auth & Profile:          /api/auth/*, /api/better-auth/*, /api/profile
- * - Storefront & Catalog:    /api/stores, /api/products, /api/products/:id/reviews
+ * - Storefront & Catalog:    /api/storefront/summary, /api/stores, /api/products/*, /api/coupons/active
  * - Cart, Wishlist, Coupons: /api/cart, /api/wishlist, /api/coupons/validate
  * - Orders & Stripe:         /api/orders, /api/payments/*
  * - Role Dashboards:         /api/customer/*, /api/manager/*, /api/admin/*
- * - Gemini AI Assistant:     POST /api/ai/assistant
+ * - Gemini AI Assistant:     POST /api/ai/assistant, POST /api/ai/assistant/stream
  */
 
+import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -22,10 +23,20 @@ import { toNodeHandler, fromNodeHeaders } from 'better-auth/node';
 import {
   attachOptionalUser,
   auth,
+  buildClearOAuthStateCookieHeader,
+  buildOAuthStateCookieHeader,
+  buildSessionCookieHeader,
   clearSessionCookie,
+  consumeGoogleOAuthState,
   createCorsMiddleware,
+  createGoogleAuthUrl,
+  exchangeGoogleCodeForProfile,
+  getGoogleRedirectUri,
   hashPassword,
   isGoogleOAuthConfigured,
+  OAUTH_STATE_COOKIE_NAME,
+  parseCookieValue,
+  renderOAuthCallbackHtml,
   requireAuth,
   requireRole,
   setSessionCookie,
@@ -34,7 +45,10 @@ import {
   type AuthenticatedRequest,
 } from './auth.ts';
 import {
+  aggregateAdminOverviewMongo,
+  aggregateManagerOverviewMongo,
   generateId,
+  getCatalogRevision,
   getDb,
   getStorageEngine,
   initDb,
@@ -61,7 +75,9 @@ import {
   hasValidImageMagicBytes,
   isImgbbConfigured,
   isStripeConfigured,
+  prewarmAssistantCache,
   runGroceryAssistant,
+  streamGroceryAssistant,
   uploadBufferToImgbb,
   verifyStripeCheckoutSession,
 } from './services.ts';
@@ -141,7 +157,44 @@ export async function startServer() {
       },
     })
   );
+  app.use('/api', (req, res, next) => {
+    const startNs = process.hrtime.bigint();
+    const originalEnd = res.end.bind(res);
+    res.end = ((...args: Parameters<typeof res.end>) => {
+      if (!res.headersSent) {
+        const ms = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+        res.setHeader('Server-Timing', `api;dur=${ms.toFixed(2)}`);
+      }
+      return originalEnd(...args);
+    }) as typeof res.end;
+    next();
+  });
   app.use('/api', attachOptionalUser);
+
+  // Lightweight sliding-window rate limiter (protects AI & auth bursts)
+  const createRateLimiter = (maxRequests: number, windowMs: number) => {
+    const hits = new Map<string, { count: number; resetAt: number }>();
+    return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+      const key = `${req.path}:${ip}`;
+      const now = Date.now();
+      const entry = hits.get(key);
+      if (!entry || entry.resetAt <= now) {
+        hits.set(key, { count: 1, resetAt: now + windowMs });
+        next();
+        return;
+      }
+      if (entry.count >= maxRequests) {
+        res.setHeader('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+        res.status(429).json({ message: 'Too many requests. Please wait a moment and try again.' });
+        return;
+      }
+      entry.count += 1;
+      next();
+    };
+  };
+  const aiRateLimiter = createRateLimiter(25, 60_000);
+  const newsletterSubscribers = new Set<string>();
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
@@ -153,15 +206,138 @@ export async function startServer() {
       storageEngine: getStorageEngine(),
       products: db.products.length,
       stores: db.stores.length,
+      counts: {
+        users: db.users.length,
+        stores: db.stores.length,
+        products: db.products.length,
+        orders: db.orders.length,
+        coupons: db.coupons.length,
+        reviews: db.reviews.length,
+      },
     });
   });
 
   // Expose non-secret auth capabilities for client Google Sign-In routing
-  app.get('/api/auth/providers', (_req, res) => {
+  app.get('/api/auth/providers', (req, res) => {
     res.json({
       betterAuthBasePath: '/api/better-auth',
       googleOAuthConfigured: isGoogleOAuthConfigured(),
+      googleRedirectUri: getGoogleRedirectUri(req),
     });
+  });
+
+  // Popup-safe Google OAuth 2.0 URL endpoint (PKCE + browser-bound CSRF state cookie)
+  app.get('/api/auth/google/url', (req, res) => {
+    if (!isGoogleOAuthConfigured()) {
+      res.status(503).json({
+        message: 'Google OAuth is not configured yet on the server.',
+      });
+      return;
+    }
+    const role = req.query.role === 'manager' ? 'manager' : 'customer';
+    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, req);
+    res.setHeader('Set-Cookie', buildOAuthStateCookieHeader(nonce, req));
+    res.json({ url, redirectUri });
+  });
+
+  // Google OAuth 2.0 callback handler (registered with and without trailing slash)
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const clearStateCookieHeader = buildClearOAuthStateCookieHeader(req);
+    const errorParam = typeof req.query.error === 'string' ? req.query.error : undefined;
+    const code = typeof req.query.code === 'string' ? req.query.code : undefined;
+    const state = typeof req.query.state === 'string' ? req.query.state : undefined;
+    const nonceCookie = parseCookieValue(req.headers.cookie, OAUTH_STATE_COOKIE_NAME);
+
+    res.setHeader('Set-Cookie', clearStateCookieHeader);
+
+    if (errorParam) {
+      res.status(400).type('html').send(
+        renderOAuthCallbackHtml(false, errorParam === 'access_denied' ? 'Google sign-in was cancelled.' : errorParam)
+      );
+      return;
+    }
+
+    const pending = consumeGoogleOAuthState(state, nonceCookie);
+    if (!code || !pending) {
+      res.status(400).type('html').send(
+        renderOAuthCallbackHtml(false, 'Invalid or expired Google sign-in session. Please try again.')
+      );
+      return;
+    }
+
+    try {
+      const profile = await exchangeGoogleCodeForProfile({
+        code,
+        codeVerifier: pending.codeVerifier,
+        redirectUri: pending.redirectUri,
+      });
+
+      const db = getDb();
+      let user = db.users.find((u) => u.email.toLowerCase() === profile.email);
+      if (!user) {
+        let storeId: string | undefined;
+        let storeName: string | undefined;
+        const userId = generateId('user_google');
+        if (pending.role === 'manager') {
+          const store: StoreRecord = {
+            _id: generateId('store'),
+            name: `${profile.name}'s Fresh Store`,
+            slug: `${profile.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-fresh-store-${Date.now().toString(36).slice(-4)}`,
+            neighborhood: 'Partner District',
+            description: 'Neighborhood grocery partner.',
+            deliveryEta: '35–50 min',
+            rating: 4.8,
+            managerId: userId,
+            isActive: true,
+          };
+          db.stores.push(store);
+          storeId = store._id;
+          storeName = store.name;
+        }
+        user = {
+          _id: userId,
+          name: profile.name,
+          email: profile.email,
+          passwordHash: '',
+          photoUrl: isSafeHttpUrl(profile.photoUrl) ? profile.photoUrl : '',
+          role: pending.role,
+          storeId,
+          storeName,
+          isActive: true,
+          createdAt: new Date().toISOString(),
+        };
+        db.users.push(user);
+        saveDb(db);
+      } else {
+        // Keep existing role/name intact; fill Google avatar if missing
+        let changed = false;
+        if (!user.photoUrl && profile.photoUrl && isSafeHttpUrl(profile.photoUrl)) {
+          user.photoUrl = profile.photoUrl;
+          changed = true;
+        }
+        if (changed) saveDb(db);
+      }
+
+      if (!user.isActive) {
+        res.status(403).type('html').send(
+          renderOAuthCallbackHtml(false, 'Your account has been deactivated. Contact an administrator.')
+        );
+        return;
+      }
+
+      const publicUser = toPublicUser(user);
+      const token = signAuthToken(publicUser);
+      res.setHeader('Set-Cookie', [
+        clearStateCookieHeader,
+        buildSessionCookieHeader(token, req),
+      ]);
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('Google OAuth callback error:', err);
+      res.status(500).type('html').send(
+        renderOAuthCallbackHtml(false, (err as Error).message || 'Google sign-in failed.')
+      );
+    }
   });
 
   // Expose non-secret payment & upload configuration flags
@@ -510,8 +686,14 @@ export async function startServer() {
     res.json({ user: publicUser, token });
   });
 
-  // Google Social Login preview fallback endpoint (when GOOGLE_CLIENT_ID/SECRET are not set)
+  // Google Social Login preview fallback endpoint (only active when GOOGLE_CLIENT_ID/SECRET are not set)
   app.post('/api/auth/google', (req, res) => {
+    if (isGoogleOAuthConfigured()) {
+      res.status(403).json({
+        message: 'Please use the Google Sign-In popup to continue.',
+      });
+      return;
+    }
     const db = getDb();
     const name = String(req.body?.name || 'Google Shopper').trim();
     const email = String(req.body?.email || 'google.shopper@greenbasket.app').trim().toLowerCase();
@@ -532,7 +714,7 @@ export async function startServer() {
         const store: StoreRecord = {
           _id: generateId('store'),
           name: `${name}'s Fresh Store`,
-          slug: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-fresh-store`,
+          slug: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}-fresh-store-${Date.now().toString(36).slice(-4)}`,
           neighborhood: 'Partner District',
           description: 'Neighborhood grocery partner.',
           deliveryEta: '35–50 min',
@@ -558,6 +740,9 @@ export async function startServer() {
       };
       db.users.push(user);
       saveDb(db);
+    } else if (!user.photoUrl && photoUrl && isSafeHttpUrl(photoUrl)) {
+      user.photoUrl = photoUrl;
+      saveDb(db);
     }
 
     if (!user.isActive) {
@@ -568,36 +753,64 @@ export async function startServer() {
     const publicUser = toPublicUser(user);
     const token = signAuthToken(publicUser);
     setSessionCookie(res, token, req);
-    res.json({ user: publicUser, token });
+    res.json({ user: publicUser, token, mode: 'preview' });
   });
+
+  const pendingPasswordResets = new Map<string, { email: string; expiresAt: number }>();
 
   app.post('/api/auth/forgot-password', (req, res) => {
     const db = getDb();
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
     const newPassword = String(req.body?.newPassword || '');
+    const resetToken = typeof req.body?.resetToken === 'string' ? req.body.resetToken.trim() : '';
+
     if (!cleanEmail) {
       res.status(400).json({ message: 'Please enter your account email address.' });
       return;
     }
+
+    // Purge expired reset tokens
+    const now = Date.now();
+    for (const [k, v] of pendingPasswordResets.entries()) {
+      if (v.expiresAt <= now) pendingPasswordResets.delete(k);
+    }
+
     const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
     if (!user) {
       res.json({ message: 'If an account matches that email, password reset instructions have been processed.' });
       return;
     }
+    if (user.role === 'admin') {
+      res.status(403).json({
+        message: 'Administrator passwords cannot be reset from this form. Use your configured ADMIN_PASSCODE or contact platform support.',
+      });
+      return;
+    }
+
     if (newPassword) {
+      const entry = resetToken ? pendingPasswordResets.get(resetToken) : undefined;
+      if (!entry || entry.email !== cleanEmail || entry.expiresAt <= now) {
+        res.status(400).json({ message: 'Reset session expired or invalid. Please verify your email again.' });
+        return;
+      }
       const check = validatePassword(newPassword);
       if (!check.valid) {
         res.status(400).json({ message: check.errors[0] });
         return;
       }
+      pendingPasswordResets.delete(resetToken);
       user.passwordHash = hashPassword(newPassword);
       saveDb(db);
       res.json({ message: 'Your password has been updated. You can now log in.' });
       return;
     }
+
+    const issuedToken = crypto.randomBytes(24).toString('hex');
+    pendingPasswordResets.set(issuedToken, { email: cleanEmail, expiresAt: now + 10 * 60 * 1000 });
     res.json({
       message: 'Account verified. Enter your new password below to complete the reset.',
       canReset: true,
+      resetToken: issuedToken,
     });
   });
 
@@ -642,12 +855,167 @@ export async function startServer() {
   });
 
   // -------------------------------------------------------------------------
-  // Public Stores & Product Catalog
+  // Public Stores, Fast Summary & Product Catalog (Revision-Keyed Cache)
   // -------------------------------------------------------------------------
 
-  app.get('/api/stores', (_req, res) => {
+  interface CatalogSnapshot {
+    revision: number;
+    productById: Map<string, ProductRecord>;
+    storeById: Map<string, StoreRecord>;
+    activeStores: StoreRecord[];
+    featuredProducts: ProductRecord[];
+    offerProducts: ProductRecord[];
+    categories: Array<{ name: string; count: number; imageUrl: string }>;
+    activeCoupons: Array<{
+      code: string;
+      discountPercent: number;
+      minOrderAmount: number;
+      expiresAt: string;
+    }>;
+    stats: {
+      totalProducts: number;
+      totalStores: number;
+      inStockCount: number;
+      discountedCount: number;
+      totalReviews: number;
+    };
+  }
+
+  let catalogSnapshotCache: CatalogSnapshot | null = null;
+  const getCatalogSnapshot = (): CatalogSnapshot => {
+    const rev = getCatalogRevision();
+    if (catalogSnapshotCache && catalogSnapshotCache.revision === rev) {
+      return catalogSnapshotCache;
+    }
     const db = getDb();
-    res.json({ stores: db.stores.filter((s) => s.isActive) });
+    const productById = new Map<string, ProductRecord>();
+    const storeById = new Map<string, StoreRecord>();
+    const activeStores = db.stores.filter((s) => s.isActive);
+    for (const s of db.stores) storeById.set(s._id, s);
+    for (const p of db.products) productById.set(p._id, p);
+
+    const catMap = new Map<string, { count: number; imageUrl: string }>();
+    let inStockCount = 0;
+    const discounted: ProductRecord[] = [];
+    const nonDiscounted: ProductRecord[] = [];
+
+    for (const p of db.products) {
+      if (p.stock > 0) inStockCount += 1;
+      const existing = catMap.get(p.category);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        catMap.set(p.category, { count: 1, imageUrl: p.imageUrl });
+      }
+      if (p.discountedPrice !== null && p.discountedPrice < p.regularPrice) {
+        discounted.push(p);
+      } else {
+        nonDiscounted.push(p);
+      }
+    }
+
+    discounted.sort((a, b) => {
+      const pctA = ((a.regularPrice - (a.discountedPrice ?? a.regularPrice)) / a.regularPrice) * 100;
+      const pctB = ((b.regularPrice - (b.discountedPrice ?? b.regularPrice)) / b.regularPrice) * 100;
+      return pctB - pctA;
+    });
+
+    const featuredPool = [
+      ...db.products.filter((p) => p.isFeatured),
+      ...nonDiscounted.filter((p) => !p.isFeatured),
+      ...discounted.filter((p) => !p.isFeatured),
+    ];
+    const featuredProducts = featuredPool.slice(0, 4);
+    const featuredIds = new Set(featuredProducts.map((p) => p._id));
+    const offerProducts = discounted.filter((p) => !featuredIds.has(p._id)).slice(0, 8);
+
+    const now = Date.now();
+    const activeCoupons = db.coupons
+      .filter(
+        (c) =>
+          c.isActive &&
+          c.usedCount < c.maxUses &&
+          new Date(c.expiresAt).getTime() > now
+      )
+      .sort((a, b) => a.minOrderAmount - b.minOrderAmount)
+      .map((c) => ({
+        code: c.code,
+        discountPercent: c.discountPercent,
+        minOrderAmount: c.minOrderAmount,
+        expiresAt: c.expiresAt,
+      }));
+
+    const categories = Array.from(catMap.entries())
+      .map(([name, info]) => ({ name, count: info.count, imageUrl: info.imageUrl }))
+      .sort((a, b) => b.count - a.count);
+
+    catalogSnapshotCache = {
+      revision: rev,
+      productById,
+      storeById,
+      activeStores,
+      featuredProducts,
+      offerProducts,
+      categories,
+      activeCoupons,
+      stats: {
+        totalProducts: db.products.length,
+        totalStores: activeStores.length,
+        inStockCount,
+        discountedCount: discounted.length,
+        totalReviews: db.reviews.length,
+      },
+    };
+    return catalogSnapshotCache;
+  };
+
+  const setPublicCache = (res: express.Response, seconds = 15) => {
+    res.setHeader('Cache-Control', `public, max-age=${seconds}, stale-while-revalidate=${seconds * 4}`);
+  };
+
+  // Single batched endpoint powering HomePage & Footer in <1ms
+  app.get('/api/storefront/summary', (_req, res) => {
+    const snap = getCatalogSnapshot();
+    setPublicCache(res, 15);
+    res.json({
+      featuredProducts: snap.featuredProducts,
+      offerProducts: snap.offerProducts,
+      stores: snap.activeStores,
+      categories: snap.categories,
+      activeCoupons: snap.activeCoupons,
+      stats: snap.stats,
+    });
+  });
+
+  app.get('/api/coupons/active', (_req, res) => {
+    const snap = getCatalogSnapshot();
+    setPublicCache(res, 30);
+    res.json({ coupons: snap.activeCoupons });
+  });
+
+  app.post('/api/newsletter', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ message: 'Please enter a valid email address.' });
+      return;
+    }
+    if (newsletterSubscribers.has(email)) {
+      res.json({ ok: true, alreadySubscribed: true, message: 'You are already on our fresh harvest list!' });
+      return;
+    }
+    newsletterSubscribers.add(email);
+    res.status(201).json({
+      ok: true,
+      alreadySubscribed: false,
+      message: 'Welcome to GreenBasket! Use code GREEN10 for 10% off your first basket.',
+      welcomeCode: 'GREEN10',
+    });
+  });
+
+  app.get('/api/stores', (_req, res) => {
+    const snap = getCatalogSnapshot();
+    setPublicCache(res, 20);
+    res.json({ stores: snap.activeStores });
   });
 
   // Update Store Profile & Cover Photo (only assigned Store Manager or Admin)
@@ -719,17 +1087,96 @@ export async function startServer() {
       page: req.query.page ? Number(req.query.page) : 1,
       limit: parsedLimit,
     });
+    setPublicCache(res, 15);
     res.json(result);
   });
 
-  app.get('/api/products/:id', (req, res) => {
+  app.get('/api/products/featured', (_req, res) => {
+    const snap = getCatalogSnapshot();
+    setPublicCache(res, 15);
+    res.json({ items: snap.featuredProducts });
+  });
+
+  app.get('/api/products/deals', (_req, res) => {
+    const snap = getCatalogSnapshot();
+    setPublicCache(res, 15);
+    res.json({ items: snap.offerProducts });
+  });
+
+  app.get('/api/products/suggestions', (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const snap = getCatalogSnapshot();
     const db = getDb();
-    const product = db.products.find((p) => p._id === req.params.id);
+    if (!q) {
+      setPublicCache(res, 20);
+      res.json({
+        products: snap.featuredProducts.slice(0, 4).map((p) => ({
+          _id: p._id,
+          name: p.name,
+          category: p.category,
+          imageUrl: p.imageUrl,
+          price: getEffectiveUnitPrice(p),
+        })),
+        categories: snap.categories.slice(0, 5).map((c) => c.name),
+        stores: snap.activeStores.map((s) => ({ _id: s._id, name: s.name })),
+      });
+      return;
+    }
+    const products = db.products
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          p.storeName.toLowerCase().includes(q)
+      )
+      .slice(0, 6)
+      .map((p) => ({
+        _id: p._id,
+        name: p.name,
+        category: p.category,
+        imageUrl: p.imageUrl,
+        price: getEffectiveUnitPrice(p),
+      }));
+    const categories = snap.categories
+      .filter((c) => c.name.toLowerCase().includes(q))
+      .map((c) => c.name);
+    const stores = snap.activeStores
+      .filter((s) => s.name.toLowerCase().includes(q))
+      .map((s) => ({ _id: s._id, name: s.name }));
+
+    setPublicCache(res, 10);
+    res.json({ products, categories, stores });
+  });
+
+  app.get('/api/products/:id/related', (req, res) => {
+    const snap = getCatalogSnapshot();
+    const db = getDb();
+    const product = snap.productById.get(req.params.id);
     if (!product) {
       res.status(404).json({ message: 'Product not found.' });
       return;
     }
-    const store = db.stores.find((s) => s._id === product.storeId) || null;
+    const related = db.products
+      .filter(
+        (p) =>
+          p._id !== product._id &&
+          p.stock > 0 &&
+          (p.category === product.category || p.storeId === product.storeId)
+      )
+      .slice(0, 4);
+    setPublicCache(res, 15);
+    res.json({ items: related });
+  });
+
+  app.get('/api/products/:id', (req, res) => {
+    const db = getDb();
+    const snap = getCatalogSnapshot();
+    const product = snap.productById.get(req.params.id);
+    if (!product) {
+      res.status(404).json({ message: 'Product not found.' });
+      return;
+    }
+    const store = snap.storeById.get(product.storeId) || null;
     const reviews = db.reviews
       .filter((r) => r.productId === product._id)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -740,6 +1187,7 @@ export async function startServer() {
     const relatedProducts = db.products
       .filter((p) => p._id !== product._id && (p.category === product.category || p.storeId === product.storeId))
       .slice(0, 4);
+    setPublicCache(res, 10);
     res.json({ product, store, reviews, avgRating, relatedProducts });
   });
 
@@ -1327,18 +1775,21 @@ export async function startServer() {
     '/api/manager/dashboard',
     requireAuth,
     requireRole('manager'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const db = getDb();
       const storeId = req.user!.storeId;
       if (!storeId) {
         res.status(400).json({ message: 'No store assigned to this manager account.' });
         return;
       }
-      const overview = aggregateManagerOverview({
-        storeId,
-        products: db.products,
-        orders: db.orders,
-      });
+      const mongoOverview = await aggregateManagerOverviewMongo(storeId).catch(() => null);
+      const overview =
+        mongoOverview ??
+        aggregateManagerOverview({
+          storeId,
+          products: db.products,
+          orders: db.orders,
+        });
       const products = db.products.filter((p) => p.storeId === storeId);
       const orders = db.orders
         .filter((o) => o.storeId === storeId)
@@ -1507,15 +1958,18 @@ export async function startServer() {
   // Admin Dashboard & Platform Controls
   // -------------------------------------------------------------------------
 
-  app.get('/api/admin/dashboard', requireAuth, requireRole('admin'), (req, res) => {
+  app.get('/api/admin/dashboard', requireAuth, requireRole('admin'), async (req, res) => {
     const db = getDb();
-    const overview = aggregateAdminOverview({
-      users: db.users,
-      stores: db.stores,
-      products: db.products,
-      orders: db.orders,
-      transactions: db.transactions,
-    });
+    const mongoOverview = await aggregateAdminOverviewMongo().catch(() => null);
+    const overview =
+      mongoOverview ??
+      aggregateAdminOverview({
+        users: db.users,
+        stores: db.stores,
+        products: db.products,
+        orders: db.orders,
+        transactions: db.transactions,
+      });
     const managers = db.users.filter((u) => u.role === 'manager').map(toPublicUser);
     const statusFilter = typeof req.query.paymentStatus === 'string' ? req.query.paymentStatus : 'All';
     const transactions =
@@ -1591,26 +2045,159 @@ export async function startServer() {
   // Gemini AI Grocery Assistant
   // -------------------------------------------------------------------------
 
-  app.post('/api/ai/assistant', async (req, res) => {
+  const parseAssistantPayload = (req: AuthenticatedRequest) => {
+    const db = getDb();
+    const message = String(req.body?.message || '').trim().slice(0, 800);
+    const history = Array.isArray(req.body?.history)
+      ? req.body.history
+          .filter(
+            (h: unknown): h is { role: 'user' | 'assistant'; text: string } =>
+              Boolean(h) &&
+              typeof h === 'object' &&
+              ((h as { role?: unknown }).role === 'user' || (h as { role?: unknown }).role === 'assistant') &&
+              typeof (h as { text?: unknown }).text === 'string'
+          )
+          .slice(-6)
+      : [];
+    const rawCartItems = Array.isArray(req.body?.cartItems) ? req.body.cartItems : [];
+    const cartItems: Array<{
+      name: string;
+      quantity: number;
+      unitPrice: number;
+      storeName: string;
+    }> = [];
+    for (const item of rawCartItems.slice(0, 20)) {
+      const prod = db.products.find((p) => p._id === String(item?.productId || ''));
+      if (!prod) continue;
+      const qty = Math.max(1, Math.min(99, Math.floor(Number(item?.quantity) || 1)));
+      cartItems.push({
+        name: prod.name,
+        quantity: qty,
+        unitPrice: getEffectiveUnitPrice(prod),
+        storeName: prod.storeName,
+      });
+    }
+    let userContext:
+      | {
+          name: string;
+          email: string;
+          role: string;
+          wishlistCount: number;
+          totalOrders: number;
+          recentOrders: Array<{
+            orderNumber: string;
+            storeName: string;
+            orderStatus: string;
+            paymentStatus: string;
+            totalAmount: number;
+            itemCount: number;
+          }>;
+          storeName?: string;
+          storeStats?: {
+            totalProducts: number;
+            lowStockCount: number;
+            outOfStockCount: number;
+            pendingOrders: number;
+            totalSales: number;
+          };
+          platformSummary?: {
+            totalUsers: number;
+            totalStores: number;
+            totalProducts: number;
+            totalOrders: number;
+            pendingOrders: number;
+            totalRevenue: number;
+          };
+        }
+      | undefined;
+
+    if (req.user) {
+      const myOrders = db.orders
+        .filter((o) => o.customerId === req.user!._id)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      const wishlistCount = db.wishlists.filter((w) => w.userId === req.user!._id).length;
+
+      userContext = {
+        name: req.user.name,
+        email: req.user.email,
+        role: req.user.role,
+        wishlistCount,
+        totalOrders: myOrders.length,
+        recentOrders: myOrders.slice(0, 4).map((o) => ({
+          orderNumber: o.orderNumber,
+          storeName: o.storeName,
+          orderStatus: o.orderStatus,
+          paymentStatus: o.paymentStatus,
+          totalAmount: o.totalAmount,
+          itemCount: o.items.reduce((sum, item) => sum + item.quantity, 0),
+        })),
+      };
+
+      if (req.user.role === 'manager' && req.user.storeId) {
+        const stats = aggregateManagerOverview({
+          storeId: req.user.storeId,
+          products: db.products,
+          orders: db.orders,
+        });
+        userContext.storeName =
+          req.user.storeName || db.stores.find((s) => s._id === req.user!.storeId)?.name || 'My Store';
+        userContext.storeStats = {
+          totalProducts: stats.totalProducts,
+          lowStockCount: stats.lowStockProducts,
+          outOfStockCount: stats.outOfStockProducts,
+          pendingOrders: stats.pendingOrders,
+          totalSales: stats.totalSales,
+        };
+      }
+
+      if (req.user.role === 'admin') {
+        const overview = aggregateAdminOverview({
+          users: db.users,
+          stores: db.stores,
+          products: db.products,
+          orders: db.orders,
+          transactions: db.transactions,
+        });
+        userContext.platformSummary = {
+          totalUsers: db.users.length,
+          totalStores: overview.totalStores,
+          totalProducts: overview.totalProducts,
+          totalOrders: overview.totalOrders,
+          pendingOrders: overview.pendingOrders,
+          totalRevenue: overview.totalRevenue,
+        };
+      }
+    }
+
+    return { db, message, history, cartItems, userContext };
+  };
+
+  app.post('/api/ai/assistant', attachOptionalUser, aiRateLimiter, async (req: AuthenticatedRequest, res) => {
     try {
-      const db = getDb();
-      const message = String(req.body?.message || '').trim();
-      const history = Array.isArray(req.body?.history) ? req.body.history : [];
+      const { db, message, history, cartItems, userContext } = parseAssistantPayload(req);
       if (!message) {
         res.status(400).json({ message: 'Please enter a grocery question.' });
         return;
       }
+
       const result = await runGroceryAssistant({
         message,
         history,
         products: db.products,
+        stores: db.stores,
+        coupons: db.coupons,
+        reviews: db.reviews,
+        cartItems,
+        userContext,
       });
       const suggestedProducts = db.products.filter((p) =>
-        result.suggestedProductIds.includes(p._id)
+        result.suggestedProductIds.slice(0, 1).includes(p._id)
       );
       res.json({
         reply: result.reply,
         suggestedProducts,
+        followUpPrompts: result.followUpPrompts,
+        appliedTip: result.appliedTip,
       });
     } catch (error) {
       const err = error as Error & { statusCode?: number; status?: number };
@@ -1621,6 +2208,117 @@ export async function startServer() {
           : err.message || 'Unable to reach AI Grocery Assistant right now.';
       res.status(status).json({ message: msg });
     }
+  });
+
+  app.post('/api/ai/assistant/stream', attachOptionalUser, aiRateLimiter, async (req: AuthenticatedRequest, res) => {
+    const { db, message, history, cartItems, userContext } = parseAssistantPayload(req);
+    if (!message) {
+      res.status(400).json({ message: 'Please enter a grocery question.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(':ok\n\n');
+
+    const writeEvent = (event: string, data: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
+    };
+
+    const controller = new AbortController();
+    let closedByClient = false;
+    res.on('close', () => {
+      if (res.destroyed && !res.writableEnded) {
+        closedByClient = true;
+        controller.abort();
+      }
+    });
+
+    try {
+      const result = await streamGroceryAssistant({
+        message,
+        history,
+        products: db.products,
+        stores: db.stores,
+        coupons: db.coupons,
+        reviews: db.reviews,
+        cartItems,
+        userContext,
+        signal: controller.signal,
+        onTextDelta: (chunk) => {
+          writeEvent('delta', { text: chunk });
+        },
+      });
+
+      if (!closedByClient) {
+        const suggestedProducts = db.products.filter((p) =>
+          result.suggestedProductIds.slice(0, 1).includes(p._id)
+        );
+        writeEvent('meta', {
+          suggestedProducts,
+          followUpPrompts: result.followUpPrompts,
+          appliedTip: result.appliedTip,
+        });
+        writeEvent('done', { ok: true });
+      }
+    } catch (error) {
+      if (!closedByClient) {
+        const err = error as Error & { statusCode?: number; status?: number };
+        const status = err.statusCode || err.status || 500;
+        const msg =
+          status === 429
+            ? 'AI assistant rate limit reached. Please wait a moment and try again.'
+            : err.message || 'Unable to reach AI Grocery Assistant right now.';
+        writeEvent('error', { message: msg, status });
+      }
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  // Pre-warm AI TLS socket & common starter chips quietly after boot so first click feels instant.
+  setTimeout(() => {
+    const db = getDb();
+    prewarmAssistantCache({
+      products: db.products,
+      stores: db.stores,
+      coupons: db.coupons,
+      reviews: db.reviews,
+    });
+  }, 1200).unref();
+
+  // Clean JSON 404 for unknown API routes (instead of falling through to SPA HTML)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ message: 'API endpoint not found.' });
+  });
+
+  // Global Express JSON error handler (CORS rejections, malformed JSON, unexpected errors)
+  app.use((err: Error & { status?: number; statusCode?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (err.message === 'Origin not allowed by CORS policy') {
+      res.status(403).json({ message: 'Origin not allowed by CORS policy.' });
+      return;
+    }
+    if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err)) {
+      res.status(400).json({ message: 'Invalid JSON request body.' });
+      return;
+    }
+    const status = err.statusCode || err.status || 500;
+    if (status >= 500) {
+      console.error('Unhandled server error:', err.message);
+    }
+    res.status(status).json({
+      message: status >= 500 ? 'Internal server error. Please try again.' : err.message || 'Request failed.',
+    });
   });
 
   // -------------------------------------------------------------------------
