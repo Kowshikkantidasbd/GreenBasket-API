@@ -17,7 +17,6 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node';
 import {
@@ -85,7 +84,7 @@ import {
   calculateOrderTotals,
   getEffectiveUnitPrice,
   validatePassword,
-} from '../frontend/src/lib/pricing.ts';
+} from './pricing.ts';
 import multer from 'multer';
 
 const BACKEND_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -134,7 +133,7 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
-export async function startServer() {
+export async function createApp(): Promise<express.Express> {
   await initDb();
 
   const app = express();
@@ -2283,15 +2282,17 @@ export async function startServer() {
   });
 
   // Pre-warm AI TLS socket & common starter chips quietly after boot so first click feels instant.
-  setTimeout(() => {
-    const db = getDb();
-    prewarmAssistantCache({
-      products: db.products,
-      stores: db.stores,
-      coupons: db.coupons,
-      reviews: db.reviews,
-    });
-  }, 1200).unref();
+  if (!process.env.VERCEL) {
+    setTimeout(() => {
+      const db = getDb();
+      prewarmAssistantCache({
+        products: db.products,
+        stores: db.stores,
+        coupons: db.coupons,
+        reviews: db.reviews,
+      });
+    }, 1200).unref();
+  }
 
   // Clean JSON 404 for unknown API routes (instead of falling through to SPA HTML)
   app.all('/api/*', (_req, res) => {
@@ -2325,15 +2326,20 @@ export async function startServer() {
   // Frontend Dev Server (Vite) / Production Static Serving
   // -------------------------------------------------------------------------
 
-  if (!IS_PROD) {
+  const isVercel = Boolean(process.env.VERCEL);
+  const distDir = path.join(ROOT_DIR, 'dist');
+  const frontendViteConfig = path.join(ROOT_DIR, 'frontend', 'vite.config.ts');
+  const hasFrontendConfig = fs.existsSync(frontendViteConfig);
+
+  if (!IS_PROD && !isVercel && hasFrontendConfig) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      configFile: path.join(ROOT_DIR, 'frontend', 'vite.config.ts'),
+      configFile: frontendViteConfig,
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.join(ROOT_DIR, 'dist');
+  } else if (!isVercel && fs.existsSync(path.join(distDir, 'index.html'))) {
     app.use(
       express.static(distDir, {
         maxAge: '1h',
@@ -2347,16 +2353,27 @@ export async function startServer() {
       })
     );
     app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(indexFile);
-      } else {
-        res.status(404).send('Build output not found.');
-      }
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    app.get('/', (_req, res) => {
+      res.json({
+        name: 'GreenBasket API',
+        status: 'ok',
+        health: '/api/health',
+      });
+    });
+    app.use((_req, res) => {
+      res.status(404).json({ message: 'Route not found.' });
     });
   }
 
+  return app;
+}
+
+export async function startServer() {
+  const app = await createApp();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GreenBasket server listening on http://localhost:${PORT}`);
   });
