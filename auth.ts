@@ -31,6 +31,8 @@ export function getAllowedOrigins(): string[] {
     'http://127.0.0.1:3000',
     'http://localhost:5173',
     'http://127.0.0.1:5173',
+    'https://green-basket-eight-omega.vercel.app',
+    'https://greenbasket-api-xi.vercel.app',
   ]);
 
   const envUrls = [
@@ -322,11 +324,27 @@ export async function exchangeGoogleCodeForProfile(params: {
   };
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+export function renderOAuthCallbackHtml(
+  success: boolean,
+  errorMessage?: string,
+  targetOrigin?: string
+): string {
   const payload = success
     ? { type: 'OAUTH_AUTH_SUCCESS' }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google sign-in failed.' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  let safeTargetOrigin = '';
+  if (targetOrigin) {
+    try {
+      const parsed = new URL(targetOrigin);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        safeTargetOrigin = parsed.origin;
+      }
+    } catch {
+      safeTargetOrigin = '';
+    }
+  }
+  const safeOriginJson = JSON.stringify(safeTargetOrigin).replace(/</g, '\\u003c');
   const statusText = success
     ? 'Google sign-in successful. Closing this window...'
     : 'Google sign-in could not be completed. You can close this window and try again.';
@@ -338,13 +356,18 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
     <script>
       (function () {
         var msg = ${safeJson};
+        var configuredOrigin = ${safeOriginJson};
+        var postOrigin = configuredOrigin || window.location.origin;
+        var redirectBase = configuredOrigin || '';
         if (window.opener) {
           try {
-            window.opener.postMessage(msg, window.location.origin);
-          } catch (e) {}
+            window.opener.postMessage(msg, postOrigin);
+          } catch (e) {
+            try { window.opener.postMessage(msg, window.location.origin); } catch (e2) {}
+          }
           window.close();
         } else {
-          window.location.href = msg.type === 'OAUTH_AUTH_SUCCESS' ? '/dashboard' : '/login';
+          window.location.href = redirectBase + (msg.type === 'OAUTH_AUTH_SUCCESS' ? '/dashboard' : '/login');
         }
       })();
     </script>

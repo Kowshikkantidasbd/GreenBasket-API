@@ -241,6 +241,7 @@ export async function createApp(): Promise<express.Express> {
 
   // Google OAuth 2.0 callback handler (registered with and without trailing slash)
   app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const { clientUrl } = getCallbackBaseUrls(req);
     const clearStateCookieHeader = buildClearOAuthStateCookieHeader(req);
     const errorParam = typeof req.query.error === 'string' ? req.query.error : undefined;
     const code = typeof req.query.code === 'string' ? req.query.code : undefined;
@@ -251,7 +252,7 @@ export async function createApp(): Promise<express.Express> {
 
     if (errorParam) {
       res.status(400).type('html').send(
-        renderOAuthCallbackHtml(false, errorParam === 'access_denied' ? 'Google sign-in was cancelled.' : errorParam)
+        renderOAuthCallbackHtml(false, errorParam === 'access_denied' ? 'Google sign-in was cancelled.' : errorParam, clientUrl)
       );
       return;
     }
@@ -259,7 +260,7 @@ export async function createApp(): Promise<express.Express> {
     const pending = consumeGoogleOAuthState(state, nonceCookie);
     if (!code || !pending) {
       res.status(400).type('html').send(
-        renderOAuthCallbackHtml(false, 'Invalid or expired Google sign-in session. Please try again.')
+        renderOAuthCallbackHtml(false, 'Invalid or expired Google sign-in session. Please try again.', clientUrl)
       );
       return;
     }
@@ -319,7 +320,7 @@ export async function createApp(): Promise<express.Express> {
 
       if (!user.isActive) {
         res.status(403).type('html').send(
-          renderOAuthCallbackHtml(false, 'Your account has been deactivated. Contact an administrator.')
+          renderOAuthCallbackHtml(false, 'Your account has been deactivated. Contact an administrator.', clientUrl)
         );
         return;
       }
@@ -330,11 +331,11 @@ export async function createApp(): Promise<express.Express> {
         clearStateCookieHeader,
         buildSessionCookieHeader(token, req),
       ]);
-      res.type('html').send(renderOAuthCallbackHtml(true));
+      res.type('html').send(renderOAuthCallbackHtml(true, undefined, clientUrl));
     } catch (err) {
       console.error('Google OAuth callback error:', err);
       res.status(500).type('html').send(
-        renderOAuthCallbackHtml(false, (err as Error).message || 'Google sign-in failed.')
+        renderOAuthCallbackHtml(false, (err as Error).message || 'Google sign-in failed.', clientUrl)
       );
     }
   });
