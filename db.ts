@@ -6,6 +6,7 @@
  * `saveDb()` call queues a safe background sync to MongoDB.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -214,6 +215,23 @@ export function isMongoConfigured(): boolean {
   return Boolean(process.env.MONGODB_URI?.trim());
 }
 
+async function ensureMongoIndexes(db: Db): Promise<void> {
+  await Promise.allSettled([
+    db.collection('users').createIndex({ email: 1 }, { unique: true, name: 'idx_users_email_unique' }),
+    db.collection('orders').createIndex({ orderNumber: 1 }, { unique: true, name: 'idx_orders_number_unique' }),
+    db.collection('orders').createIndex({ customerId: 1, createdAt: -1 }, { name: 'idx_orders_customer_date' }),
+    db.collection('orders').createIndex({ storeId: 1, createdAt: -1 }, { name: 'idx_orders_store_date' }),
+    db.collection('products').createIndex({ sku: 1 }, { unique: true, sparse: true, name: 'idx_products_sku_unique' }),
+    db.collection('products').createIndex({ storeId: 1 }, { name: 'idx_products_store' }),
+    db.collection('products').createIndex({ category: 1 }, { name: 'idx_products_category' }),
+    db.collection('coupons').createIndex({ code: 1 }, { unique: true, name: 'idx_coupons_code_unique' }),
+    db.collection('reviews').createIndex({ productId: 1, createdAt: -1 }, { name: 'idx_reviews_product_date' }),
+    db.collection('wishlists').createIndex({ userId: 1, productId: 1 }, { unique: true, name: 'idx_wishlists_user_product_unique' }),
+    db.collection('transactions').createIndex({ transactionId: 1 }, { unique: true, name: 'idx_txns_id_unique' }),
+    db.collection('transactions').createIndex({ orderId: 1 }, { name: 'idx_txns_order' }),
+  ]);
+}
+
 export async function connectMongoAndLoad(
   seedFactory: () => DatabaseSchema
 ): Promise<DatabaseSchema | null> {
@@ -224,6 +242,7 @@ export async function connectMongoAndLoad(
   client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
   await client.connect();
   mongoDb = client.db(dbName);
+  await ensureMongoIndexes(mongoDb);
 
   const productsCol = mongoDb.collection('products');
   const existingCount = await productsCol.countDocuments();
@@ -315,8 +334,157 @@ export async function syncAllCollectionsToMongo(schema: DatabaseSchema): Promise
   ]);
 }
 
+export async function aggregateAdminOverviewMongo(): Promise<{
+  totalCustomers: number;
+  totalStoreManagers: number;
+  totalStores: number;
+  totalProducts: number;
+  totalOrders: number;
+  pendingOrders: number;
+  deliveredOrders: number;
+  totalRevenue: number;
+} | null> {
+  if (!mongoDb) return null;
+  const [userGroups, storeCount, productCount, orderGroups, revenueGroups] = await Promise.all([
+    mongoDb
+      .collection('users')
+      .aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$role', count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    mongoDb.collection('stores').countDocuments(),
+    mongoDb.collection('products').countDocuments(),
+    mongoDb
+      .collection('orders')
+      .aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$orderStatus', count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    mongoDb
+      .collection('transactions')
+      .aggregate<{ _id: null; total: number }>([
+        { $match: { paymentStatus: 'Paid' } },
+        { $group: { _id: null, total: { $sum: '$amount' } } },
+      ])
+      .toArray(),
+  ]);
+
+  const userMap = new Map(userGroups.map((g) => [g._id, g.count]));
+  const orderMap = new Map(orderGroups.map((g) => [g._id, g.count]));
+  const totalOrders = orderGroups.reduce((sum, g) => sum + g.count, 0);
+  const totalRevenue = Math.round((revenueGroups[0]?.total ?? 0) * 100) / 100;
+
+  return {
+    totalCustomers: userMap.get('customer') ?? 0,
+    totalStoreManagers: userMap.get('manager') ?? 0,
+    totalStores: storeCount,
+    totalProducts: productCount,
+    totalOrders,
+    pendingOrders: orderMap.get('Pending') ?? 0,
+    deliveredOrders: orderMap.get('Delivered') ?? 0,
+    totalRevenue,
+  };
+}
+
+export async function aggregateManagerOverviewMongo(storeId: string): Promise<{
+  totalProducts: number;
+  availableProducts: number;
+  lowStockProducts: number;
+  outOfStockProducts: number;
+  totalOrders: number;
+  pendingOrders: number;
+  completedOrders: number;
+  totalSales: number;
+} | null> {
+  if (!mongoDb) return null;
+  const [invStats, orderStats] = await Promise.all([
+    mongoDb
+      .collection('products')
+      .aggregate<{
+        _id: null;
+        total: number;
+        available: number;
+        lowStock: number;
+        outOfStock: number;
+      }>([
+        { $match: { storeId } },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            available: { $sum: { $cond: [{ $gt: ['$stock', 0] }, 1, 0] } },
+            lowStock: {
+              $sum: {
+                $cond: [{ $and: [{ $gt: ['$stock', 0] }, { $lte: ['$stock', 8] }] }, 1, 0],
+              },
+            },
+            outOfStock: { $sum: { $cond: [{ $lte: ['$stock', 0] }, 1, 0] } },
+          },
+        },
+      ])
+      .toArray(),
+    mongoDb
+      .collection('orders')
+      .aggregate<{
+        _id: null;
+        total: number;
+        pending: number;
+        completed: number;
+        sales: number;
+      }>([
+        { $match: { storeId } },
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            pending: { $sum: { $cond: [{ $eq: ['$orderStatus', 'Pending'] }, 1, 0] } },
+            completed: { $sum: { $cond: [{ $eq: ['$orderStatus', 'Delivered'] }, 1, 0] } },
+            sales: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $ne: ['$orderStatus', 'Cancelled'] },
+                      {
+                        $or: [
+                          { $eq: ['$paymentStatus', 'Paid'] },
+                          { $eq: ['$orderStatus', 'Delivered'] },
+                        ],
+                      },
+                    ],
+                  },
+                  '$totalAmount',
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ])
+      .toArray(),
+  ]);
+
+  const inv = invStats[0];
+  const ord = orderStats[0];
+  return {
+    totalProducts: inv?.total ?? 0,
+    availableProducts: inv?.available ?? 0,
+    lowStockProducts: inv?.lowStock ?? 0,
+    outOfStockProducts: inv?.outOfStock ?? 0,
+    totalOrders: ord?.total ?? 0,
+    pendingOrders: ord?.pending ?? 0,
+    completedOrders: ord?.completed ?? 0,
+    totalSales: Math.round((ord?.sales ?? 0) * 100) / 100,
+  };
+}
+
 export function queueMongoSync(schema: DatabaseSchema): void {
-  if (!mongoDb) return;
+  if (!mongoDb) {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('WARNING: Running in production without MONGODB_URI — data is using local JSON fallback.');
+    }
+    return;
+  }
   const snapshot = structuredClone(schema);
   syncQueue = syncQueue
     .then(() => syncAllCollectionsToMongo(snapshot))
@@ -400,6 +568,19 @@ export function createInitialSeed(): DatabaseSchema {
       coverPhotoUrl: '/src/assets/images/hero_pantry_express_1797496520263.jpg',
       isActive: true,
     },
+    {
+      _id: 'store_cedar',
+      name: 'Cedar Grove Roasters & Market',
+      slug: 'cedar-grove-roasters',
+      neighborhood: 'Eastside Conservatory',
+      description:
+        'Small-batch matcha, cold-pressed juices, artisan dark chocolate, roasted nuts, and breakfast pantry goods.',
+      deliveryEta: '25–40 min',
+      rating: 4.92,
+      managerId: 'user_mgr_cedar',
+      coverPhotoUrl: '/src/assets/images/product_cold_pressed_juice_1797921301603.jpg',
+      isActive: true,
+    },
   ];
 
   const users: UserRecord[] = [
@@ -444,6 +625,20 @@ export function createInitialSeed(): DatabaseSchema {
       phone: '+1 (555) 774-9012',
       address: '90 Pier Walk, Harborfront',
       createdAt: daysAgoIso(25),
+    },
+    {
+      _id: 'user_mgr_cedar',
+      name: 'Rafi Ahmed',
+      email: 'cedar.manager@greenbasket.app',
+      passwordHash: '',
+      photoUrl: '',
+      role: 'manager',
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+      isActive: true,
+      phone: '+1 (555) 612-3398',
+      address: '105 Cedar Promenade, Eastside',
+      createdAt: daysAgoIso(24),
     },
     {
       _id: 'user_cust_demo',
@@ -712,6 +907,258 @@ export function createInitialSeed(): DatabaseSchema {
       nutritionHighlights: ['Cold-extracted < 0.2% acidity', 'High polyphenol antioxidant profile', 'Curated weekly kitchen bundle'],
       createdAt: daysAgoIso(7),
     },
+    {
+      _id: 'prod_wildflower_honey',
+      sku: 'GB-PNT-113',
+      name: 'Raw Wildflower Comb Honey Jar',
+      category: 'Pantry Staples',
+      description:
+        'Unfiltered golden wildflower honey harvested from meadow hives, cold-strained to retain natural pollen, enzymes, and floral sweetness.',
+      unit: '450 g jar',
+      regularPrice: 13.5,
+      discountedPrice: 10.9,
+      stock: 26,
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+      imageUrl: '/src/assets/images/product_wildflower_honey_1797921255761.jpg',
+      isFeatured: true,
+      origin: 'Cedar Meadow Apiary',
+      shelfLife: '24 months sealed',
+      storageTip: 'Keep tightly sealed at room temperature away from direct sunlight.',
+      nutritionHighlights: ['100% raw & unheated', 'Rich in natural enzymes & pollen', 'Zero added syrups'],
+      createdAt: daysAgoIso(6),
+    },
+    {
+      _id: 'prod_roasted_nuts',
+      sku: 'GB-SNK-114',
+      name: 'Sea-Salt Roasted Artisan Nut Medley',
+      category: 'Snacks & Nuts',
+      description:
+        'Crisp dry-roasted almonds, golden cashews, California walnuts, and emerald pistachios lightly tumbled with flaky Atlantic sea salt.',
+      unit: '500 g pouch',
+      regularPrice: 14.2,
+      discountedPrice: 11.4,
+      stock: 31,
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+      imageUrl: '/src/assets/images/product_roasted_nuts_1797921255808.jpg',
+      isFeatured: false,
+      origin: 'Cedar Grove Roastery',
+      shelfLife: '6 months pantry',
+      storageTip: 'Reseal tightly after opening to keep nuts crunchy.',
+      nutritionHighlights: ['Plant protein & magnesium', 'Heart-healthy omega fats', 'Zero palm oil or sugar'],
+      createdAt: daysAgoIso(6),
+    },
+    {
+      _id: 'prod_ripe_mangoes',
+      sku: 'GB-PRD-115',
+      name: 'Golden Alphonso Ripe Mangoes',
+      category: 'Fresh Produce',
+      description:
+        'Fragrant, sun-ripened Alphonso mangoes selected for creamy saffron flesh and honey-bright sweetness—perfect for smoothies or desserts.',
+      unit: '1.2 kg box',
+      regularPrice: 11.8,
+      discountedPrice: 9.25,
+      stock: 19,
+      storeId: 'store_meadowbrook',
+      storeName: 'Meadowbrook Farm',
+      imageUrl: '/src/assets/images/product_ripe_mangoes_1797921256386.jpg',
+      isFeatured: true,
+      origin: 'Suncrest Tropical Orchards',
+      shelfLife: '4–5 days chilled once ripe',
+      storageTip: 'Ripen at room temperature; chill before slicing.',
+      nutritionHighlights: ['High Vitamin A & C', 'Natural dietary fiber', 'Hand-picked peak sweetness'],
+      createdAt: daysAgoIso(5),
+    },
+    {
+      _id: 'prod_artisan_pasta',
+      sku: 'GB-PNT-116',
+      name: 'Bronze-Cut Rigatoni & Tagliatelle Duo',
+      category: 'Pantry Staples',
+      description:
+        'Slow-dried semolina pasta extruded through traditional bronze dies so every ridge holds tomato sauces, pesto, and olive oil beautifully.',
+      unit: '2 × 500 g',
+      regularPrice: 9.9,
+      discountedPrice: null,
+      stock: 38,
+      storeId: 'store_harbor',
+      storeName: 'Harbor Pantry & Organics',
+      imageUrl: '/src/assets/images/product_artisan_pasta_1797921258495.jpg',
+      isFeatured: false,
+      origin: 'Harbor Mill Pasta Workshop',
+      shelfLife: '18 months dry pantry',
+      storageTip: 'Store in a cool dry cabinet inside original kraft pouch.',
+      nutritionHighlights: ['100% organic durum semolina', 'Slow 24-hour air drying', 'Al dente in 9 minutes'],
+      createdAt: daysAgoIso(5),
+    },
+    {
+      _id: 'prod_green_tea',
+      sku: 'GB-BEV-117',
+      name: 'Ceremonial Organic Matcha Tin',
+      category: 'Beverages',
+      description:
+        'First-harvest shade-grown stone-milled green tea powder with vivid emerald color, silky umami finish, and clean sustained energy.',
+      unit: '60 g tin',
+      regularPrice: 19.8,
+      discountedPrice: 15.9,
+      stock: 13,
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+      imageUrl: '/src/assets/images/product_green_tea_1797921257431.jpg',
+      isFeatured: true,
+      origin: 'Uji Partner Shade Gardens',
+      shelfLife: '12 months sealed',
+      storageTip: 'Keep refrigerated after opening to preserve vibrant color.',
+      nutritionHighlights: ['High L-theanine calm focus', 'Rich EGCG antioxidants', '100% organic first harvest'],
+      createdAt: daysAgoIso(4),
+    },
+    {
+      _id: 'prod_dark_chocolate',
+      sku: 'GB-SNK-118',
+      name: '70% Sea-Salt & Cacao Nib Dark Bar',
+      category: 'Snacks & Nuts',
+      description:
+        'Single-origin bean-to-bar dark chocolate studded with crunchy roasted cacao nibs and flaky mineral sea salt crystals.',
+      unit: '2 × 100 g',
+      regularPrice: 10.5,
+      discountedPrice: 8.2,
+      stock: 27,
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+      imageUrl: '/src/assets/images/product_dark_chocolate_1797921256500.jpg',
+      isFeatured: false,
+      origin: 'Eastside Craft Cacao Kitchen',
+      shelfLife: '9 months cool pantry',
+      storageTip: 'Store at 16–20°C away from heat and moisture.',
+      nutritionHighlights: ['70% single-origin cacao', 'Low refined cane sugar', 'Vegan & soy-free'],
+      createdAt: daysAgoIso(4),
+    },
+    {
+      _id: 'prod_maple_granola',
+      sku: 'GB-BAK-119',
+      name: 'Maple Pecan & Cranberry Oat Granola',
+      category: 'Artisan Bakery',
+      description:
+        'Oven-toasted rolled oat clusters glazed in pure amber maple syrup with whole pecans, pumpkin seeds, coconut flakes, and tart cranberries.',
+      unit: '450 g bag',
+      regularPrice: 8.8,
+      discountedPrice: 6.95,
+      stock: 24,
+      storeId: 'store_valley',
+      storeName: 'Valley Creamery & Bakery',
+      imageUrl: '/src/assets/images/product_maple_granola_1797921302099.jpg',
+      isFeatured: false,
+      origin: 'Old Mill Morning Bakehouse',
+      shelfLife: '4 months sealed',
+      storageTip: 'Keep sealed in an airtight glass jar for crisp clusters.',
+      nutritionHighlights: ['Whole-grain rolled oats', 'Sweetened with pure maple', '6g fiber per serving'],
+      createdAt: daysAgoIso(3),
+    },
+    {
+      _id: 'prod_heirloom_carrots',
+      sku: 'GB-PRD-120',
+      name: 'Rainbow Heirloom Carrots Bunch',
+      category: 'Fresh Produce',
+      description:
+        'Sweet purple, golden, cream, and orange heirloom carrots pulled fresh with lush leafy tops—outstanding roasted with olive oil and thyme.',
+      unit: '750 g bunch',
+      regularPrice: 5.4,
+      discountedPrice: 4.2,
+      stock: 32,
+      storeId: 'store_meadowbrook',
+      storeName: 'Meadowbrook Farm',
+      imageUrl: '/src/assets/images/product_heirloom_carrots_1797921303092.jpg',
+      isFeatured: false,
+      origin: 'North Valley Sandy Loam Plot',
+      shelfLife: '10 days chilled',
+      storageTip: 'Trim greens before storing roots wrapped in damp towel.',
+      nutritionHighlights: ['Rich beta-carotene & anthocyanins', 'Crisp garden sweetness', 'Unpeeled organic skin'],
+      createdAt: daysAgoIso(3),
+    },
+    {
+      _id: 'prod_cold_pressed_juice',
+      sku: 'GB-BEV-121',
+      name: 'Cold-Pressed Greens & Ginger Juice Duo',
+      category: 'Beverages',
+      description:
+        'Pair of raw hydraulic-pressed glass bottles: vibrant kale-apple-cucumber green elixir and warming carrot-turmeric-ginger tonic.',
+      unit: '2 × 350 ml',
+      regularPrice: 11.4,
+      discountedPrice: 8.9,
+      stock: 17,
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+      imageUrl: '/src/assets/images/product_cold_pressed_juice_1797921301603.jpg',
+      isFeatured: false,
+      origin: 'Cedar Press Bar',
+      shelfLife: '4 days refrigerated',
+      storageTip: 'Keep strictly chilled; shake gently before pouring.',
+      nutritionHighlights: ['Never pasteurized or diluted', 'Zero added sugar', 'Pressed fresh every morning'],
+      createdAt: daysAgoIso(2),
+    },
+    {
+      _id: 'prod_olive_oil_bottle',
+      sku: 'GB-PNT-122',
+      name: 'Early-Harvest Extra Virgin Olive Oil',
+      category: 'Pantry Staples',
+      description:
+        'Peppery, grassy single-estate cold-pressed extra virgin olive oil bottled in UV-protective dark green glass for salads and dipping.',
+      unit: '500 ml bottle',
+      regularPrice: 16.9,
+      discountedPrice: 13.5,
+      stock: 21,
+      storeId: 'store_harbor',
+      storeName: 'Harbor Pantry & Organics',
+      imageUrl: '/src/assets/images/product_olive_oil_bottle_1797921301899.jpg',
+      isFeatured: false,
+      origin: 'Coastal Grove Press',
+      shelfLife: '18 months cool dark pantry',
+      storageTip: 'Keep away from stovetop heat and replace cork tightly.',
+      nutritionHighlights: ['Cold-pressed first harvest', 'High oleocanthal polyphenols', 'Monounsaturated heart fats'],
+      createdAt: daysAgoIso(2),
+    },
+    {
+      _id: 'prod_farm_eggs',
+      sku: 'GB-DRY-123',
+      name: 'Heritage Pasture-Raised Egg Dozen',
+      category: 'Dairy & Eggs',
+      description:
+        'Speckled brown, cream, and pale blue heirloom eggs laid by free-foraging hens fed organic grains and fresh pasture clover.',
+      unit: '12 eggs',
+      regularPrice: 7.4,
+      discountedPrice: 5.9,
+      stock: 28,
+      storeId: 'store_valley',
+      storeName: 'Valley Creamery & Bakery',
+      imageUrl: '/src/assets/images/product_farm_eggs_1797921302581.jpg',
+      isFeatured: false,
+      origin: 'Old Mill Open Pasture Coop',
+      shelfLife: '21 days refrigerated',
+      storageTip: 'Store inside original carton on middle fridge shelf.',
+      nutritionHighlights: ['Deep amber Omega-3 yolks', '7g complete protein per egg', 'Certified humane pasture'],
+      createdAt: daysAgoIso(1),
+    },
+    {
+      _id: 'prod_organic_apples',
+      sku: 'GB-PRD-124',
+      name: 'Crisp Honeycrisp Orchard Apples',
+      category: 'Fresh Produce',
+      description:
+        'Juicy, explosively crisp crimson-gold Honeycrisp apples hand-harvested from high-elevation trees for balanced sweet-tart crunch.',
+      unit: '1.5 kg bag',
+      regularPrice: 7.6,
+      discountedPrice: 5.95,
+      stock: 46,
+      storeId: 'store_meadowbrook',
+      storeName: 'Meadowbrook Farm',
+      imageUrl: '/src/assets/images/product_organic_apples_1797921304603.jpg',
+      isFeatured: false,
+      origin: 'Meadowbrook High Ridge Orchard',
+      shelfLife: '14–21 days chilled',
+      storageTip: 'Refrigerate in crisper drawer to maintain peak snap.',
+      nutritionHighlights: ['Rich in soluble pectin fiber', 'Zero synthetic wax glaze', 'Locally picked this week'],
+      createdAt: daysAgoIso(1),
+    },
   ];
 
   const orders: OrderRecord[] = [
@@ -887,6 +1334,28 @@ export function createInitialSeed(): DatabaseSchema {
       isActive: true,
       createdAt: daysAgoIso(15),
     },
+    {
+      _id: 'coup_fresh20',
+      code: 'FRESH20',
+      discountPercent: 20,
+      minOrderAmount: 55,
+      maxUses: 150,
+      usedCount: 5,
+      expiresAt: '2028-12-31T23:59:59.000Z',
+      isActive: true,
+      createdAt: daysAgoIso(8),
+    },
+    {
+      _id: 'coup_weekend5',
+      code: 'WEEKEND5',
+      discountPercent: 5,
+      minOrderAmount: 15,
+      maxUses: 1000,
+      usedCount: 23,
+      expiresAt: '2028-12-31T23:59:59.000Z',
+      isActive: true,
+      createdAt: daysAgoIso(5),
+    },
   ];
 
   const reviews: ReviewRecord[] = [
@@ -930,6 +1399,66 @@ export function createInitialSeed(): DatabaseSchema {
       comment: 'Crisp hearth crust with a tender open crumb, and the raw wildflower honey tastes incredible.',
       createdAt: daysAgoIso(2),
     },
+    {
+      _id: 'rev_5',
+      productId: 'prod_wildflower_honey',
+      userId: 'user_cust_demo',
+      userName: 'Amina Chowdhury',
+      userPhoto: '',
+      rating: 5,
+      comment: 'Rich floral aroma—amazing drizzled over Greek yogurt and morning oats.',
+      createdAt: daysAgoIso(2),
+    },
+    {
+      _id: 'rev_6',
+      productId: 'prod_ripe_mangoes',
+      userId: 'user_cust_demo',
+      userName: 'Amina Chowdhury',
+      userPhoto: '',
+      rating: 5,
+      comment: 'Sweet, zero fiber strings, and arrived perfectly cushioned in the box.',
+      createdAt: daysAgoIso(1),
+    },
+    {
+      _id: 'rev_7',
+      productId: 'prod_green_tea',
+      userId: 'user_cust_demo',
+      userName: 'Amina Chowdhury',
+      userPhoto: '',
+      rating: 5,
+      comment: 'Vibrant emerald color and smooth finish with zero bitterness.',
+      createdAt: daysAgoIso(1),
+    },
+    {
+      _id: 'rev_8',
+      productId: 'prod_maple_granola',
+      userId: 'user_cust_demo',
+      userName: 'Amina Chowdhury',
+      userPhoto: '',
+      rating: 4,
+      comment: 'Super crunchy pecan clusters and not overly sweet.',
+      createdAt: daysAgoIso(1),
+    },
+    {
+      _id: 'rev_9',
+      productId: 'prod_farm_eggs',
+      userId: 'user_cust_demo',
+      userName: 'Amina Chowdhury',
+      userPhoto: '',
+      rating: 5,
+      comment: 'Bright orange yolks and every single egg arrived spotless.',
+      createdAt: daysAgoIso(1),
+    },
+    {
+      _id: 'rev_10',
+      productId: 'prod_organic_apples',
+      userId: 'user_cust_demo',
+      userName: 'Amina Chowdhury',
+      userPhoto: '',
+      rating: 5,
+      comment: 'Classic Honeycrisp snap and super juicy—already reordering next week.',
+      createdAt: daysAgoIso(1),
+    },
   ];
 
   const wishlists: WishlistItem[] = [
@@ -955,12 +1484,196 @@ export function createInitialSeed(): DatabaseSchema {
 
 let dbCache: DatabaseSchema | null = null;
 let activeEngine: 'mongodb' | 'local-json' = 'local-json';
+let catalogRevision = 1;
+
+export function getCatalogRevision(): number {
+  return catalogRevision;
+}
+
+const SEEDED_AUTH_USER_IDS = new Set([
+  'user_mgr_meadowbrook',
+  'user_mgr_valley',
+  'user_mgr_harbor',
+  'user_mgr_cedar',
+  'user_cust_demo',
+]);
+
+function hasValidPasswordHash(hash: string | undefined): boolean {
+  if (!hash || !hash.includes(':')) return false;
+  const [salt, hex] = hash.split(':');
+  return Boolean(salt && hex && hex.length >= 64);
+}
+
+function hashSeedPassword(plain?: string): string {
+  const secret = plain && plain.trim().length > 0 ? plain.trim() : crypto.randomBytes(24).toString('hex');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function syncDbIntegrity(schema: DatabaseSchema): boolean {
+  let mutated = false;
+  const nowIso = new Date().toISOString();
+  const demoSeedPass = process.env.DEMO_USER_PASSWORD?.trim();
+
+  // 1. Normalize users, deduplicate emails, backfill seeded password hashes & defaults
+  const userByEmail = new Map<string, UserRecord>();
+  for (const rawUser of schema.users) {
+    const cleanEmail = String(rawUser.email || '').trim().toLowerCase();
+    const cleanName = String(rawUser.name || 'GreenBasket User').trim();
+    if (!cleanEmail) {
+      mutated = true;
+      continue;
+    }
+
+    const user: UserRecord = {
+      ...rawUser,
+      name: cleanName,
+      email: cleanEmail,
+      photoUrl: typeof rawUser.photoUrl === 'string' ? rawUser.photoUrl.trim() : '',
+      isActive: typeof rawUser.isActive === 'boolean' ? rawUser.isActive : true,
+      createdAt: rawUser.createdAt || nowIso,
+    };
+
+    if (
+      user.name !== rawUser.name ||
+      user.email !== rawUser.email ||
+      user.photoUrl !== rawUser.photoUrl ||
+      user.isActive !== rawUser.isActive ||
+      user.createdAt !== rawUser.createdAt
+    ) {
+      mutated = true;
+    }
+
+    if (SEEDED_AUTH_USER_IDS.has(user._id) && !hasValidPasswordHash(user.passwordHash)) {
+      user.passwordHash = hashSeedPassword(demoSeedPass);
+      mutated = true;
+    }
+
+    const prev = userByEmail.get(cleanEmail);
+    if (!prev) {
+      userByEmail.set(cleanEmail, user);
+    } else {
+      mutated = true;
+      // Keep the healthier account (active + valid hash)
+      const prevScore = (prev.isActive ? 2 : 0) + (hasValidPasswordHash(prev.passwordHash) ? 1 : 0);
+      const nextScore = (user.isActive ? 2 : 0) + (hasValidPasswordHash(user.passwordHash) ? 1 : 0);
+      if (nextScore > prevScore) {
+        userByEmail.set(cleanEmail, user);
+      }
+    }
+  }
+  schema.users = Array.from(userByEmail.values());
+
+  // 2. Sync store names across managers and products
+  const storeMap = new Map(schema.stores.map((s) => [s._id, s]));
+  schema.users = schema.users.map((u) => {
+    if (u.storeId && storeMap.has(u.storeId)) {
+      const storeName = storeMap.get(u.storeId)!.name;
+      if (u.storeName !== storeName) {
+        mutated = true;
+        return { ...u, storeName };
+      }
+    }
+    return u;
+  });
+
+  schema.products = schema.products.map((p) => {
+    const store = storeMap.get(p.storeId);
+    const nextStoreName = store ? store.name : p.storeName;
+    const nextCreatedAt = p.createdAt || nowIso;
+    if (nextStoreName !== p.storeName || nextCreatedAt !== p.createdAt) {
+      mutated = true;
+      return { ...p, storeName: nextStoreName, createdAt: nextCreatedAt };
+    }
+    return p;
+  });
+
+  // 3. Normalize & deduplicate coupons by uppercase code
+  const seenCoupons = new Set<string>();
+  const cleanCoupons: CouponRecord[] = [];
+  for (const c of schema.coupons) {
+    const code = String(c.code || '').trim().toUpperCase();
+    if (!code || seenCoupons.has(code)) {
+      mutated = true;
+      continue;
+    }
+    seenCoupons.add(code);
+    const normalized: CouponRecord = {
+      ...c,
+      code,
+      isActive: typeof c.isActive === 'boolean' ? c.isActive : true,
+      createdAt: c.createdAt || nowIso,
+    };
+    if (normalized.code !== c.code || normalized.isActive !== c.isActive || normalized.createdAt !== c.createdAt) {
+      mutated = true;
+    }
+    cleanCoupons.push(normalized);
+  }
+  schema.coupons = cleanCoupons;
+
+  // 4. Deduplicate wishlists & remove orphan wishlists/reviews
+  const validUserIds = new Set(schema.users.map((u) => u._id));
+  const validProductIds = new Set(schema.products.map((p) => p._id));
+
+  const seenWishlists = new Set<string>();
+  const cleanWishlists: WishlistItem[] = [];
+  for (const w of schema.wishlists) {
+    const key = `${w.userId}:${w.productId}`;
+    if (!validUserIds.has(w.userId) || !validProductIds.has(w.productId) || seenWishlists.has(key)) {
+      mutated = true;
+      continue;
+    }
+    seenWishlists.add(key);
+    cleanWishlists.push({ ...w, createdAt: w.createdAt || nowIso });
+  }
+  schema.wishlists = cleanWishlists;
+
+  const cleanReviews = schema.reviews.filter((r) => validProductIds.has(r.productId));
+  if (cleanReviews.length !== schema.reviews.length) {
+    schema.reviews = cleanReviews;
+    mutated = true;
+  }
+
+  return mutated;
+}
 
 function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
   const initialSeed = createInitialSeed();
   const seedProducts = new Map(initialSeed.products.map((p) => [p._id, p]));
   const seedStores = new Map(initialSeed.stores.map((s) => [s._id, s]));
+  const existingUserIds = new Set(schema.users.map((u) => u._id));
+  const existingStoreIds = new Set(schema.stores.map((s) => s._id));
+  const existingProductIds = new Set(schema.products.map((p) => p._id));
+  const existingCouponCodes = new Set(schema.coupons.map((c) => c.code.toUpperCase()));
+  const existingReviewIds = new Set(schema.reviews.map((r) => r._id));
   let mutated = false;
+
+  // Merge new seeded stores without removing existing ones
+  for (const store of initialSeed.stores) {
+    if (!existingStoreIds.has(store._id)) {
+      schema.stores.push(store);
+      existingStoreIds.add(store._id);
+      mutated = true;
+    }
+  }
+
+  // Merge new seeded store managers cleanly (preserving real accounts)
+  for (const user of initialSeed.users) {
+    if (
+      !existingUserIds.has(user._id) &&
+      !schema.users.some((u) => u.email.toLowerCase() === user.email.toLowerCase())
+    ) {
+      schema.users.push({
+        ...user,
+        passwordHash: SEEDED_AUTH_USER_IDS.has(user._id)
+          ? hashSeedPassword(process.env.DEMO_USER_PASSWORD)
+          : user.passwordHash,
+      });
+      existingUserIds.add(user._id);
+      mutated = true;
+    }
+  }
 
   schema.stores = schema.stores.map((store) => {
     const seeded = seedStores.get(store._id);
@@ -990,8 +1703,39 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     return upgradedImg !== prod.imageUrl ? { ...prod, imageUrl: upgradedImg } : prod;
   });
 
-  if (mutated) {
+  // Merge newly added real catalog items safely
+  for (const prod of initialSeed.products) {
+    if (!existingProductIds.has(prod._id)) {
+      schema.products.push(prod);
+      existingProductIds.add(prod._id);
+      mutated = true;
+    }
+  }
+
+  // Merge newly added active promo coupons
+  for (const coup of initialSeed.coupons) {
+    if (!existingCouponCodes.has(coup.code.toUpperCase())) {
+      schema.coupons.push(coup);
+      existingCouponCodes.add(coup.code.toUpperCase());
+      mutated = true;
+    }
+  }
+
+  // Merge newly added product reviews
+  for (const rev of initialSeed.reviews) {
+    if (!existingReviewIds.has(rev._id)) {
+      schema.reviews.push(rev);
+      existingReviewIds.add(rev._id);
+      mutated = true;
+    }
+  }
+
+  const repaired = syncDbIntegrity(schema);
+  if (mutated || repaired) {
     saveDb(schema);
+    if (repaired) {
+      console.log('GreenBasket database integrity check repaired user/catalog records.');
+    }
   }
   return schema;
 }
@@ -1050,13 +1794,13 @@ export function getDb(): DatabaseSchema {
       // Re-seed if file is unreadable
     }
   }
-  dbCache = createInitialSeed();
-  saveDb(dbCache);
+  dbCache = enrichCatalog(createInitialSeed());
   return dbCache;
 }
 
 export function saveDb(db: DatabaseSchema): void {
   dbCache = db;
+  catalogRevision += 1;
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
@@ -1069,9 +1813,14 @@ export function saveDb(db: DatabaseSchema): void {
   }
 }
 
-export function toPublicUser(user: UserRecord) {
+export function toPublicUser(user: UserRecord): PublicUser {
   const { passwordHash: _ignored, ...rest } = user;
-  return rest;
+  return {
+    ...rest,
+    name: rest.name.trim(),
+    email: rest.email.trim().toLowerCase(),
+    photoUrl: rest.photoUrl || '',
+  };
 }
 
 export function generateId(prefix: string): string {
