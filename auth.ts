@@ -158,8 +158,10 @@ interface PendingGoogleState {
 
 const oauthGlobal = globalThis as typeof globalThis & {
   __gbGoogleOAuthStates?: Map<string, PendingGoogleState>;
+  __gbConsumedOAuthJtis?: Set<string>;
 };
 const pendingGoogleStates = (oauthGlobal.__gbGoogleOAuthStates ??= new Map());
+const consumedOAuthJtis = (oauthGlobal.__gbConsumedOAuthJtis ??= new Set());
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -241,23 +243,39 @@ export function createGoogleAuthUrl(
     pendingGoogleStates.delete(oldestKey);
   }
 
-  const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
+  const nonceHash = sha256Hex(nonce);
+  const jti = crypto.randomBytes(16).toString('hex');
   const codeVerifier = toBase64Url(crypto.randomBytes(32));
   const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
 
+  // Stateless signed `state` token so OAuth works reliably across serverless cold starts
+  // and even if a browser drops cross-site/partitioned cookies on the popup redirect.
+  const state = jwt.sign(
+    {
+      typ: 'gb_oauth_state_v2',
+      jti,
+      nh: nonceHash,
+      cv: codeVerifier,
+      role,
+      ru: redirectUri,
+    },
+    getJwtSecret(),
+    { expiresIn: '10m' }
+  );
+
   pendingGoogleStates.set(state, {
-    nonceHash: sha256Hex(nonce),
+    nonceHash,
     codeVerifier,
     role,
     redirectUri,
     expiresAt: now + OAUTH_STATE_TTL_MS,
   });
 
-  // Stateless signed JWT cookie so OAuth works reliably across Vercel serverless cold starts
   const stateCookieValue = jwt.sign(
     {
       st: sha256Hex(state),
+      nh: nonceHash,
       cv: codeVerifier,
       role,
       ru: redirectUri,
@@ -289,9 +307,83 @@ export function consumeGoogleOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
 ): PendingGoogleState | null {
-  if (!incomingState || !cookieNonce) return null;
+  if (!incomingState) return null;
 
-  // 1. Verify stateless signed JWT state cookie (works across Vercel serverless instances)
+  // 1. Verify signed v2 `state` token (self-contained + optional cookie binding)
+  try {
+    const decodedState = jwt.verify(incomingState, getJwtSecret()) as {
+      typ?: string;
+      jti?: string;
+      nh?: string;
+      cv?: string;
+      role?: string;
+      ru?: string;
+    };
+    if (
+      decodedState?.typ === 'gb_oauth_state_v2' &&
+      decodedState.jti &&
+      decodedState.nh &&
+      decodedState.cv &&
+      decodedState.ru
+    ) {
+      if (consumedOAuthJtis.has(decodedState.jti)) {
+        return null;
+      }
+      // Validate redirectUri origin is still allowed
+      try {
+        const parsedRu = new URL(decodedState.ru);
+        if (!isAllowedOrigin(parsedRu.origin)) return null;
+      } catch {
+        return null;
+      }
+
+      // If the browser sent our state cookie, ensure it matches this exact OAuth request
+      if (cookieNonce) {
+        let cookieMatches = false;
+        try {
+          const decodedCookie = jwt.verify(cookieNonce, getJwtSecret()) as {
+            typ?: string;
+            st?: string;
+            nh?: string;
+          };
+          if (decodedCookie?.typ === 'gb_oauth_state') {
+            if (decodedCookie.nh && decodedCookie.nh === decodedState.nh) {
+              cookieMatches = true;
+            } else if (decodedCookie.st && decodedCookie.st === sha256Hex(incomingState)) {
+              cookieMatches = true;
+            }
+          }
+        } catch {
+          // Check raw nonce fallback
+          if (sha256Hex(cookieNonce) === decodedState.nh) {
+            cookieMatches = true;
+          }
+        }
+        if (!cookieMatches) return null;
+      }
+
+      if (consumedOAuthJtis.size >= 1000) {
+        const oldest = consumedOAuthJtis.values().next().value;
+        if (oldest) consumedOAuthJtis.delete(oldest);
+      }
+      consumedOAuthJtis.add(decodedState.jti);
+      pendingGoogleStates.delete(incomingState);
+
+      return {
+        nonceHash: decodedState.nh,
+        codeVerifier: decodedState.cv,
+        role: decodedState.role === 'manager' ? 'manager' : 'customer',
+        redirectUri: decodedState.ru,
+        expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
+      };
+    }
+  } catch {
+    // Fall through to legacy v1 state + cookie checks for in-flight logins
+  }
+
+  if (!cookieNonce) return null;
+
+  // 2. Legacy: verify stateless signed JWT state cookie
   try {
     const decoded = jwt.verify(cookieNonce, getJwtSecret()) as {
       typ?: string;
@@ -319,7 +411,7 @@ export function consumeGoogleOAuthState(
     // Fall through to legacy in-memory map check for same-process cookies
   }
 
-  // 2. Fallback: in-memory single-use map
+  // 3. Fallback: in-memory single-use map
   const entry = pendingGoogleStates.get(incomingState);
   if (!entry) return null;
   pendingGoogleStates.delete(incomingState); // Single-use
@@ -519,7 +611,18 @@ export async function getBetterAuthSession(headers: IncomingHttpHeaders) {
 const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getJwtSecret(): string {
-  return process.env.JWT_SECRET?.trim() || EPHEMERAL_JWT_SECRET;
+  const raw = process.env.JWT_SECRET?.trim();
+  if (raw && !raw.startsWith('REPLACE_WITH_')) {
+    return raw;
+  }
+  const fallback =
+    process.env.BETTER_AUTH_SECRET?.trim() ||
+    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
+    process.env.MONGODB_URI?.trim();
+  if (fallback && !/^(REPLACE_WITH_|OPTIONAL_)/i.test(fallback)) {
+    return sha256Hex(`greenbasket-jwt::${fallback}`);
+  }
+  return EPHEMERAL_JWT_SECRET;
 }
 
 export const SESSION_COOKIE_NAME = 'gb_session';
@@ -607,18 +710,29 @@ export function buildSessionCookieHeader(token: string, req?: Request): string {
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; ${attrs}`;
 }
 
+function isCrossSiteRequest(req?: Request): boolean {
+  const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '';
+  if (!origin) return false;
+  try {
+    return new URL(origin).origin !== getRequestOrigin(req);
+  } catch {
+    return false;
+  }
+}
+
+function getOAuthStateCookieAttrs(req?: Request): string {
+  if (!shouldUseSecureCookie(req)) return 'HttpOnly; SameSite=Lax';
+  return isCrossSiteRequest(req)
+    ? 'HttpOnly; Secure; SameSite=None'
+    : 'HttpOnly; Secure; SameSite=Lax';
+}
+
 export function buildOAuthStateCookieHeader(nonce: string, req?: Request): string {
-  const attrs = shouldUseSecureCookie(req)
-    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
-    : 'HttpOnly; SameSite=Lax';
-  return `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/auth/callback; Max-Age=600; ${attrs}`;
+  return `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; ${getOAuthStateCookieAttrs(req)}`;
 }
 
 export function buildClearOAuthStateCookieHeader(req?: Request): string {
-  const attrs = shouldUseSecureCookie(req)
-    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
-    : 'HttpOnly; SameSite=Lax';
-  return `${OAUTH_STATE_COOKIE_NAME}=; Path=/auth/callback; Max-Age=0; ${attrs}`;
+  return `${OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; ${getOAuthStateCookieAttrs(req)}`;
 }
 
 export function setSessionCookie(res: Response, token: string, req?: Request): void {

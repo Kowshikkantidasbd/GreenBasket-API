@@ -6,7 +6,7 @@ import {
   aggregateManagerOverview,
   filterAndPaginateProducts,
 } from './services.ts';
-import { getGoogleRedirectUri, isAllowedOrigin } from './auth.ts';
+import { consumeGoogleOAuthState, createGoogleAuthUrl, getGoogleRedirectUri, isAllowedOrigin } from './auth.ts';
 import type { OrderRecord, ProductRecord, StoreRecord, TransactionRecord, UserRecord } from './db.ts';
 
 const sampleStores: StoreRecord[] = [
@@ -241,5 +241,49 @@ test('getGoogleRedirectUri prefers explicit override, then allowed origin, then 
     else process.env.GOOGLE_REDIRECT_URI = prevRedirect;
     if (prevAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = prevAppUrl;
+  }
+});
+
+test('consumeGoogleOAuthState verifies signed state with or without cookie and blocks replay or mismatch', () => {
+  const prevSecret = process.env.JWT_SECRET;
+  const prevClientId = process.env.GOOGLE_CLIENT_ID;
+  try {
+    process.env.JWT_SECRET = 'test_oauth_jwt_secret_123456';
+    process.env.GOOGLE_CLIENT_ID = 'client-123.apps.googleusercontent.com';
+
+    const first = createGoogleAuthUrl('customer', {
+      query: { origin: 'https://green-basket-eight-omega.vercel.app' },
+      headers: {},
+    } as never);
+    const firstState = new URL(first.url).searchParams.get('state') || undefined;
+
+    // 1. Valid state + matching cookie succeeds once and blocks replay
+    const ok1 = consumeGoogleOAuthState(firstState, first.nonce);
+    assert.ok(ok1);
+    assert.equal(ok1.role, 'customer');
+    assert.equal(ok1.redirectUri, 'https://green-basket-eight-omega.vercel.app/auth/callback');
+    assert.equal(consumeGoogleOAuthState(firstState, first.nonce), null);
+
+    // 2. Valid state works even if browser strips cookie on cross-site/partitioned redirect
+    const second = createGoogleAuthUrl('manager', {
+      query: { origin: 'http://localhost:3000' },
+      headers: {},
+    } as never);
+    const secondState = new URL(second.url).searchParams.get('state') || undefined;
+    const okNoCookie = consumeGoogleOAuthState(secondState, undefined);
+    assert.ok(okNoCookie);
+    assert.equal(okNoCookie.role, 'manager');
+    assert.equal(okNoCookie.redirectUri, 'http://localhost:3000/auth/callback');
+
+    // 3. Mismatched cookie or tampered state is rejected
+    const third = createGoogleAuthUrl('customer');
+    const thirdState = new URL(third.url).searchParams.get('state') || undefined;
+    assert.equal(consumeGoogleOAuthState(thirdState, second.nonce), null);
+    assert.equal(consumeGoogleOAuthState(`${thirdState}tampered`, third.nonce), null);
+  } finally {
+    if (prevSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prevSecret;
+    if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = prevClientId;
   }
 });
