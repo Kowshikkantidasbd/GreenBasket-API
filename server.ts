@@ -372,14 +372,30 @@ export async function createApp(): Promise<express.Express> {
           lastLoginAt: nowIso,
         };
         db.users.push(user);
-        await saveDbAndSync(db, { user, store: createdStore });
+        try {
+          await saveDbAndSync(db, { user, store: createdStore });
+        } catch (saveErr) {
+          db.users = db.users.filter((u) => u._id !== user!._id);
+          if (createdStore) {
+            db.stores = db.stores.filter((s) => s._id !== createdStore!._id);
+          }
+          throw saveErr;
+        }
       } else {
         // Keep existing role/name intact; fill Google avatar if missing and record last login
+        const prevPhotoUrl = user.photoUrl;
+        const prevLastLoginAt = user.lastLoginAt;
         if (!user.photoUrl && profile.photoUrl && isSafeHttpUrl(profile.photoUrl)) {
           user.photoUrl = profile.photoUrl;
         }
         user.lastLoginAt = nowIso;
-        await saveDbAndSync(db, { user });
+        try {
+          await saveDbAndSync(db, { user });
+        } catch (saveErr) {
+          user.photoUrl = prevPhotoUrl;
+          user.lastLoginAt = prevLastLoginAt;
+          throw saveErr;
+        }
       }
 
       if (!user.isActive) {
@@ -550,7 +566,14 @@ export async function createApp(): Promise<express.Express> {
       lastLoginAt: nowIso,
     };
     db.users.push(adminUser);
-    await saveDbAndSync(db, { user: adminUser });
+    try {
+      await saveDbAndSync(db, { user: adminUser });
+    } catch (err) {
+      db.users = db.users.filter((u) => u._id !== adminUser._id);
+      console.error('Claim admin save error:', err);
+      res.status(500).json({ message: 'Failed to save administrator account. Please try again.' });
+      return;
+    }
 
     const publicUser = toPublicUser(adminUser);
     const token = signAuthToken(publicUser);
@@ -644,7 +667,15 @@ export async function createApp(): Promise<express.Express> {
         lastLoginAt: nowIso,
       };
       db.users.push(newUser);
-      await saveDbAndSync(db, { user: newUser, store: newStore });
+      try {
+        await saveDbAndSync(db, { user: newUser, store: newStore });
+      } catch (err) {
+        db.users = db.users.filter((u) => u._id !== newUser._id);
+        db.stores = db.stores.filter((s) => s._id !== newStore._id);
+        console.error('Manager registration save error:', err);
+        res.status(500).json({ message: 'Could not save your account right now. Please try again.' });
+        return;
+      }
 
       const publicUser = toPublicUser(newUser);
       const token = signAuthToken(publicUser);
@@ -670,7 +701,14 @@ export async function createApp(): Promise<express.Express> {
       lastLoginAt: nowIso,
     };
     db.users.push(newCustomer);
-    await saveDbAndSync(db, { user: newCustomer });
+    try {
+      await saveDbAndSync(db, { user: newCustomer });
+    } catch (err) {
+      db.users = db.users.filter((u) => u._id !== newCustomer._id);
+      console.error('Customer registration save error:', err);
+      res.status(500).json({ message: 'Could not save your account right now. Please try again.' });
+      return;
+    }
 
     const publicUser = toPublicUser(newCustomer);
     const token = signAuthToken(publicUser);
@@ -702,6 +740,8 @@ export async function createApp(): Promise<express.Express> {
 
     if (envPasscode && cleanPassword === envPasscode && (!existing || existing.role === 'admin')) {
       let adminUser = existing;
+      const createdAdmin = !adminUser;
+      const prevLastLoginAt = adminUser?.lastLoginAt;
       if (!adminUser) {
         adminUser = {
           _id: generateId('user_admin'),
@@ -718,7 +758,18 @@ export async function createApp(): Promise<express.Express> {
       } else {
         adminUser.lastLoginAt = nowIso;
       }
-      await saveDbAndSync(db, { user: adminUser });
+      try {
+        await saveDbAndSync(db, { user: adminUser });
+      } catch (err) {
+        if (createdAdmin) {
+          db.users = db.users.filter((u) => u._id !== adminUser!._id);
+        } else {
+          adminUser.lastLoginAt = prevLastLoginAt;
+        }
+        console.error('Admin login save error:', err);
+        res.status(500).json({ message: 'Login failed due to a database error. Please try again.' });
+        return;
+      }
       const publicUser = toPublicUser(adminUser);
       const token = signAuthToken(publicUser);
       setSessionCookie(res, token);
@@ -747,8 +798,16 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
+    const prevLastLoginAt = existing.lastLoginAt;
     existing.lastLoginAt = nowIso;
-    await saveDbAndSync(db, { user: existing });
+    try {
+      await saveDbAndSync(db, { user: existing });
+    } catch (err) {
+      existing.lastLoginAt = prevLastLoginAt;
+      console.error('Login save error:', err);
+      res.status(500).json({ message: 'Login failed due to a database error. Please try again.' });
+      return;
+    }
 
     const publicUser = toPublicUser(existing);
     const token = signAuthToken(publicUser);
@@ -871,7 +930,13 @@ export async function createApp(): Promise<express.Express> {
     }
     if (typeof phone === 'string') user.phone = phone.trim();
     if (typeof address === 'string') user.address = address.trim();
-    await saveDbAndSync(db, { user });
+    try {
+      await saveDbAndSync(db, { user });
+    } catch (err) {
+      console.error('Profile update save error:', err);
+      res.status(500).json({ message: 'Could not save profile changes. Please try again.' });
+      return;
+    }
     res.json({ user: toPublicUser(user) });
   });
 

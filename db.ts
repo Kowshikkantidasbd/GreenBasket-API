@@ -285,6 +285,27 @@ async function ensureMongoIndexes(db: Db): Promise<void> {
   ]);
 }
 
+async function resolveMongoDbName(mongoClient: MongoClient): Promise<string> {
+  const requested = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
+  try {
+    const { databases } = await mongoClient.db().admin().listDatabases({ nameOnly: true });
+    const exact = databases.find((d) => d.name === requested);
+    if (exact) return exact.name;
+    const caseMatch = databases.find((d) => d.name.toLowerCase() === requested.toLowerCase());
+    if (caseMatch) {
+      if (caseMatch.name !== requested) {
+        console.warn(
+          `MongoDB DB name case mismatch: env requested "${requested}", using existing "${caseMatch.name}".`
+        );
+      }
+      return caseMatch.name;
+    }
+  } catch {
+    // Fallback if the database user lacks listDatabases permission
+  }
+  return requested.toLowerCase();
+}
+
 export async function ensureMongoConnected(): Promise<boolean> {
   if (mongoDb) return true;
   if (!isMongoConfigured()) {
@@ -297,7 +318,6 @@ export async function ensureMongoConnected(): Promise<boolean> {
   }
   mongoLastRetryAt = now;
   const uri = cleanMongoEnv(process.env.MONGODB_URI);
-  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
   try {
     client = new MongoClient(uri, {
       serverSelectionTimeoutMS: 5000,
@@ -306,6 +326,7 @@ export async function ensureMongoConnected(): Promise<boolean> {
       maxIdleTimeMS: 30000,
     });
     await client.connect();
+    const dbName = await resolveMongoDbName(client);
     mongoDb = client.db(dbName);
     activeEngine = 'mongodb';
     mongoLastStatus = 'connected';
@@ -357,7 +378,6 @@ export async function connectMongoAndLoad(
     return null;
   }
 
-  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
   client = new MongoClient(uri, {
     serverSelectionTimeoutMS: 5000,
     maxPoolSize: 5,
@@ -365,6 +385,7 @@ export async function connectMongoAndLoad(
     maxIdleTimeMS: 30000,
   });
   await client.connect();
+  const dbName = await resolveMongoDbName(client);
   mongoDb = client.db(dbName);
   mongoLastStatus = 'connected';
   await ensureMongoIndexes(mongoDb);
