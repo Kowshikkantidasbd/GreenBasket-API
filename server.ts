@@ -39,7 +39,7 @@ import {
   signAuthToken,
   verifyPassword,
   type AuthenticatedRequest,
-} from './auth.ts';
+} from './auth.js';
 import {
   aggregateAdminOverviewMongo,
   aggregateManagerOverviewMongo,
@@ -61,7 +61,7 @@ import {
   type StoreRecord,
   type TransactionRecord,
   type UserRecord,
-} from './db.ts';
+} from './db.js';
 import {
   aggregateAdminOverview,
   aggregateCategoryBreakdown,
@@ -79,12 +79,12 @@ import {
   streamGroceryAssistant,
   uploadBufferToImgbb,
   verifyStripeCheckoutSession,
-} from './services.ts';
+} from './services.js';
 import {
   calculateOrderTotals,
   getEffectiveUnitPrice,
   validatePassword,
-} from './pricing.ts';
+} from './pricing.js';
 import multer from 'multer';
 
 dotenv.config();
@@ -2351,7 +2351,10 @@ export async function createApp(): Promise<express.Express> {
   );
 
   if (!IS_PROD && !isVercel && hasFrontendConfig) {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = (await import(vitePkg)) as {
+      createServer: (config: Record<string, unknown>) => Promise<{ middlewares: express.RequestHandler }>;
+    };
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), 'frontend', 'vite.config.ts'),
       server: { middlewareMode: true },

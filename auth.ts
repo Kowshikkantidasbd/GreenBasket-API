@@ -19,7 +19,7 @@ import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { NextFunction, Request, Response } from 'express';
-import { generateId, getDb, saveDb, toPublicUser, type PublicUser, type UserRole } from './db.ts';
+import { generateId, getDb, saveDb, toPublicUser, type PublicUser, type UserRole } from './db.js';
 
 // ---------------------------------------------------------------------------
 // 1. CORS Allowlist Middleware

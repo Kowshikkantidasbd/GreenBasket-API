@@ -5,8 +5,8 @@ import {
   aggregateCustomerOverview,
   aggregateManagerOverview,
   filterAndPaginateProducts,
-} from './services.ts';
-import type { OrderRecord, ProductRecord, StoreRecord, TransactionRecord, UserRecord } from './db.ts';
+} from './services.js';
+import type { OrderRecord, ProductRecord, StoreRecord, TransactionRecord, UserRecord } from './db.js';
 
 const sampleStores: StoreRecord[] = [
   {

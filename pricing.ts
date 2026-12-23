@@ -5,7 +5,7 @@
  * standalone on Vercel/Node without importing from `../frontend`.
  */
 
-import type { CouponRecord, ProductRecord } from './db.ts';
+import type { CouponRecord, ProductRecord } from './db.js';
 
 export const FREE_DELIVERY_THRESHOLD = 45;
 export const STANDARD_DELIVERY_FEE = 4.99;

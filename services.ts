@@ -20,7 +20,7 @@ import type {
   StoreRecord,
   TransactionRecord,
   UserRecord,
-} from './db.ts';
+} from './db.js';
 
 // ---------------------------------------------------------------------------
 // 1. Callback URLs, ImgBB Uploads & Stripe Checkout

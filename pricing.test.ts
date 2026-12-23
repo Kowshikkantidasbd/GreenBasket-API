@@ -7,7 +7,7 @@ import {
   roundCurrency,
   validateCoupon,
   validatePassword,
-} from './pricing.ts';
+} from './pricing.js';
 
 test('roundCurrency and formatCurrency normalize floating point totals', () => {
   assert.equal(roundCurrency(10.005), 10.01);
