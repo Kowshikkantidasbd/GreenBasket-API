@@ -686,11 +686,18 @@ export async function createApp(): Promise<express.Express> {
     res.json({ user: publicUser, token });
   });
 
-  // Google Social Login preview fallback endpoint (only active when GOOGLE_CLIENT_ID/SECRET are not set)
+  // Google Social Login preview fallback endpoint (disabled unless ENABLE_MOCK_GOOGLE_AUTH=true)
   app.post('/api/auth/google', (req, res) => {
     if (isGoogleOAuthConfigured()) {
       res.status(403).json({
         message: 'Please use the Google Sign-In popup to continue.',
+      });
+      return;
+    }
+    if (process.env.ENABLE_MOCK_GOOGLE_AUTH !== 'true') {
+      res.status(503).json({
+        message:
+          'Real Google Sign-In is not configured on this server yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET). Please add them in backend/.env or Vercel Environment Variables.',
       });
       return;
     }

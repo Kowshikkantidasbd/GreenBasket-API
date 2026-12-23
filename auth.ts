@@ -226,6 +226,19 @@ export function createGoogleAuthUrl(
     expiresAt: now + OAUTH_STATE_TTL_MS,
   });
 
+  // Stateless signed JWT cookie so OAuth works reliably across Vercel serverless cold starts
+  const stateCookieValue = jwt.sign(
+    {
+      st: sha256Hex(state),
+      cv: codeVerifier,
+      role,
+      ru: redirectUri,
+      typ: 'gb_oauth_state',
+    },
+    getJwtSecret(),
+    { expiresIn: '10m' }
+  );
+
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -239,7 +252,7 @@ export function createGoogleAuthUrl(
 
   return {
     url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-    nonce,
+    nonce: stateCookieValue,
     redirectUri,
   };
 }
@@ -249,6 +262,36 @@ export function consumeGoogleOAuthState(
   cookieNonce: string | undefined
 ): PendingGoogleState | null {
   if (!incomingState || !cookieNonce) return null;
+
+  // 1. Verify stateless signed JWT state cookie (works across Vercel serverless instances)
+  try {
+    const decoded = jwt.verify(cookieNonce, getJwtSecret()) as {
+      typ?: string;
+      st?: string;
+      cv?: string;
+      role?: string;
+      ru?: string;
+    };
+    if (decoded?.typ === 'gb_oauth_state' && decoded.st && decoded.cv && decoded.ru) {
+      const expectedBuf = Buffer.from(decoded.st, 'utf8');
+      const actualBuf = Buffer.from(sha256Hex(incomingState), 'utf8');
+      if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+        pendingGoogleStates.delete(incomingState);
+        return {
+          nonceHash: decoded.st,
+          codeVerifier: decoded.cv,
+          role: decoded.role === 'manager' ? 'manager' : 'customer',
+          redirectUri: decoded.ru,
+          expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
+        };
+      }
+      return null;
+    }
+  } catch {
+    // Fall through to legacy in-memory map check for same-process cookies
+  }
+
+  // 2. Fallback: in-memory single-use map
   const entry = pendingGoogleStates.get(incomingState);
   if (!entry) return null;
   pendingGoogleStates.delete(incomingState); // Single-use
