@@ -6,11 +6,9 @@
  * `saveDb()` call queues a safe background sync to MongoDB.
  */
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { MongoClient, type Db, type AnyBulkWriteOperation } from 'mongodb';
 
 // ---------------------------------------------------------------------------
@@ -46,6 +44,7 @@ export interface UserRecord {
   phone?: string;
   address?: string;
   createdAt: string;
+  lastLoginAt?: string;
 }
 
 export interface PublicUser {
@@ -61,6 +60,7 @@ export interface PublicUser {
   phone?: string;
   address?: string;
   createdAt: string;
+  lastLoginAt?: string;
 }
 
 export interface StoreRecord {
@@ -212,8 +212,60 @@ interface CartDoc {
   items: CartItem[];
 }
 
+function cleanMongoEnv(raw: string | undefined): string {
+  const trimmed = raw?.trim() || '';
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+let mongoLastStatus: 'not-configured' | 'connected' | 'connection-failed' = 'not-configured';
+let mongoLastReason: string | undefined;
+let mongoLastRetryAt = 0;
+
+function classifyMongoError(err: unknown): string {
+  const e = err as { name?: string; code?: number | string; message?: string };
+  const msg = String(e?.message || '').toLowerCase();
+  if (e?.code === 8000 || e?.code === 18 || msg.includes('auth') || msg.includes('bad auth')) {
+    return 'auth-failed';
+  }
+  if (msg.includes('querysrv') || msg.includes('enotfound') || msg.includes('erefused')) {
+    return 'dns-error';
+  }
+  if (
+    msg.includes('server selection timed out') ||
+    msg.includes('replicasetnoprimary') ||
+    msg.includes('whitelist') ||
+    msg.includes('ssl alert') ||
+    msg.includes('tlsv1 alert internal error') ||
+    msg.includes('network')
+  ) {
+    return 'ip-not-whitelisted-or-unreachable';
+  }
+  return 'connection-error';
+}
+
 export function isMongoConfigured(): boolean {
-  return Boolean(process.env.MONGODB_URI?.trim());
+  const uri = cleanMongoEnv(process.env.MONGODB_URI);
+  return Boolean(uri && /^mongodb(\+srv)?:\/\//i.test(uri));
+}
+
+export function getMongoDiagnostics(): {
+  mongoConfigured: boolean;
+  mongoStatus: 'not-configured' | 'connected' | 'connection-failed';
+  mongoReason?: string;
+} {
+  const configured = isMongoConfigured();
+  const status = !configured ? 'not-configured' : mongoDb ? 'connected' : mongoLastStatus;
+  return {
+    mongoConfigured: configured,
+    mongoStatus: status,
+    ...(status === 'connection-failed' && mongoLastReason ? { mongoReason: mongoLastReason } : {}),
+  };
 }
 
 async function ensureMongoIndexes(db: Db): Promise<void> {
@@ -233,16 +285,88 @@ async function ensureMongoIndexes(db: Db): Promise<void> {
   ]);
 }
 
+export async function ensureMongoConnected(): Promise<boolean> {
+  if (mongoDb) return true;
+  if (!isMongoConfigured()) {
+    mongoLastStatus = 'not-configured';
+    return false;
+  }
+  const now = Date.now();
+  if (mongoLastStatus === 'connection-failed' && now - mongoLastRetryAt < 5000) {
+    return false;
+  }
+  mongoLastRetryAt = now;
+  const uri = cleanMongoEnv(process.env.MONGODB_URI);
+  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
+  try {
+    client = new MongoClient(uri, {
+      serverSelectionTimeoutMS: 5000,
+      maxPoolSize: 5,
+      minPoolSize: 1,
+      maxIdleTimeMS: 30000,
+    });
+    await client.connect();
+    mongoDb = client.db(dbName);
+    activeEngine = 'mongodb';
+    mongoLastStatus = 'connected';
+    mongoLastReason = undefined;
+    await ensureMongoIndexes(mongoDb);
+    return true;
+  } catch (err) {
+    mongoLastStatus = 'connection-failed';
+    mongoLastReason = classifyMongoError(err);
+    mongoDb = null;
+    if (client) {
+      await client.close().catch(() => {});
+      client = null;
+    }
+    console.warn('MongoDB reconnect warning:', mongoLastReason);
+    return false;
+  }
+}
+
+export async function findUserByEmailFromMongo(email: string): Promise<UserRecord | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+  if (!mongoDb && isMongoConfigured()) {
+    await ensureMongoConnected();
+  }
+  if (!mongoDb) return null;
+  try {
+    const found = await mongoDb.collection<UserRecord>('users').findOne({ email: cleanEmail } as never);
+    if (found) {
+      const db = getDb();
+      const idx = db.users.findIndex((u) => u._id === found._id || u.email.toLowerCase() === cleanEmail);
+      if (idx >= 0) db.users[idx] = found;
+      else db.users.push(found);
+      return found;
+    }
+    return null;
+  } catch (err) {
+    console.warn('MongoDB user lookup warning:', (err as Error).message);
+    return null;
+  }
+}
+
 export async function connectMongoAndLoad(
   seedFactory: () => DatabaseSchema
 ): Promise<DatabaseSchema | null> {
-  const uri = process.env.MONGODB_URI?.trim();
-  if (!uri) return null;
+  const uri = cleanMongoEnv(process.env.MONGODB_URI);
+  if (!uri || !/^mongodb(\+srv)?:\/\//i.test(uri)) {
+    mongoLastStatus = 'not-configured';
+    return null;
+  }
 
-  const dbName = process.env.MONGODB_DB_NAME?.trim() || 'greenbasket';
-  client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
+  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
+  client = new MongoClient(uri, {
+    serverSelectionTimeoutMS: 5000,
+    maxPoolSize: 5,
+    minPoolSize: 1,
+    maxIdleTimeMS: 30000,
+  });
   await client.connect();
   mongoDb = client.db(dbName);
+  mongoLastStatus = 'connected';
   await ensureMongoIndexes(mongoDb);
 
   const productsCol = mongoDb.collection('products');
@@ -479,6 +603,56 @@ export async function aggregateManagerOverviewMongo(storeId: string): Promise<{
   };
 }
 
+export async function upsertAuthRecordsToMongo(targets: {
+  user?: UserRecord;
+  store?: StoreRecord;
+}): Promise<void> {
+  if (!mongoDb) return;
+  const tasks: Promise<unknown>[] = [];
+  if (targets.store) {
+    tasks.push(
+      mongoDb.collection<StoreRecord>('stores').replaceOne(
+        { _id: targets.store._id } as never,
+        targets.store,
+        { upsert: true }
+      )
+    );
+  }
+  if (targets.user) {
+    tasks.push(
+      mongoDb.collection<UserRecord>('users').replaceOne(
+        { _id: targets.user._id } as never,
+        targets.user,
+        { upsert: true }
+      )
+    );
+  }
+  await Promise.all(tasks);
+}
+
+export async function saveDbAndSync(
+  db: DatabaseSchema,
+  targets?: { user?: UserRecord; store?: StoreRecord }
+): Promise<void> {
+  dbCache = db;
+  catalogRevision += 1;
+  persistLocalJson(db);
+
+  if (!mongoDb && isMongoConfigured()) {
+    await ensureMongoConnected();
+  }
+  if (mongoDb) {
+    activeEngine = 'mongodb';
+    if (targets?.user || targets?.store) {
+      await upsertAuthRecordsToMongo(targets);
+    } else {
+      await syncAllCollectionsToMongo(db);
+    }
+  } else if (process.env.NODE_ENV === 'production') {
+    console.warn('WARNING: Running in production without connected MongoDB — data is using local JSON fallback.');
+  }
+}
+
 export function queueMongoSync(schema: DatabaseSchema): void {
   if (!mongoDb) {
     if (process.env.NODE_ENV === 'production') {
@@ -510,10 +684,9 @@ export interface DatabaseSchema {
   wishlists: WishlistItem[];
 }
 
-const BACKEND_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'greenbasket-data')
-  : path.join(BACKEND_DIR, 'data');
+  : path.resolve(process.cwd(), 'backend', 'data');
 const DATA_FILE = path.join(DATA_DIR, 'greenbasket.json');
 
 const LEGACY_SVG_UPGRADES: Record<string, string> = {
@@ -586,76 +759,7 @@ export function createInitialSeed(): DatabaseSchema {
     },
   ];
 
-  const users: UserRecord[] = [
-    {
-      _id: 'user_mgr_meadowbrook',
-      name: 'Nadia Rahman',
-      email: 'meadowbrook.manager@greenbasket.app',
-      passwordHash: '',
-      photoUrl: '',
-      role: 'manager',
-      storeId: 'store_meadowbrook',
-      storeName: 'Meadowbrook Farm',
-      isActive: true,
-      phone: '+1 (555) 234-8810',
-      address: '42 Orchard Lane, North Valley',
-      createdAt: daysAgoIso(30),
-    },
-    {
-      _id: 'user_mgr_valley',
-      name: 'Tariq Hasan',
-      email: 'valley.manager@greenbasket.app',
-      passwordHash: '',
-      photoUrl: '',
-      role: 'manager',
-      storeId: 'store_valley',
-      storeName: 'Valley Creamery & Bakery',
-      isActive: true,
-      phone: '+1 (555) 489-2204',
-      address: '18 Millstone Ave, Old Mill District',
-      createdAt: daysAgoIso(28),
-    },
-    {
-      _id: 'user_mgr_harbor',
-      name: 'Elena Brooks',
-      email: 'harbor.manager@greenbasket.app',
-      passwordHash: '',
-      photoUrl: '',
-      role: 'manager',
-      storeId: 'store_harbor',
-      storeName: 'Harbor Pantry & Organics',
-      isActive: true,
-      phone: '+1 (555) 774-9012',
-      address: '90 Pier Walk, Harborfront',
-      createdAt: daysAgoIso(25),
-    },
-    {
-      _id: 'user_mgr_cedar',
-      name: 'Rafi Ahmed',
-      email: 'cedar.manager@greenbasket.app',
-      passwordHash: '',
-      photoUrl: '',
-      role: 'manager',
-      storeId: 'store_cedar',
-      storeName: 'Cedar Grove Roasters & Market',
-      isActive: true,
-      phone: '+1 (555) 612-3398',
-      address: '105 Cedar Promenade, Eastside',
-      createdAt: daysAgoIso(24),
-    },
-    {
-      _id: 'user_cust_demo',
-      name: 'Amina Chowdhury',
-      email: 'customer@greenbasket.app',
-      passwordHash: '',
-      photoUrl: '',
-      role: 'customer',
-      isActive: true,
-      phone: '+1 (555) 301-4490',
-      address: '214 Maplewood Terrace, Apt 4B',
-      createdAt: daysAgoIso(20),
-    },
-  ];
+  const users: UserRecord[] = [];
 
   const products: ProductRecord[] = [
     {
@@ -1493,12 +1597,21 @@ export function getCatalogRevision(): number {
   return catalogRevision;
 }
 
-const SEEDED_AUTH_USER_IDS = new Set([
+const LEGACY_DEMO_USER_IDS = new Set([
   'user_mgr_meadowbrook',
   'user_mgr_valley',
   'user_mgr_harbor',
   'user_mgr_cedar',
   'user_cust_demo',
+]);
+
+const LEGACY_DEMO_EMAILS = new Set([
+  'meadowbrook.manager@greenbasket.app',
+  'valley.manager@greenbasket.app',
+  'harbor.manager@greenbasket.app',
+  'cedar.manager@greenbasket.app',
+  'customer@greenbasket.app',
+  'google.shopper@greenbasket.app',
 ]);
 
 function hasValidPasswordHash(hash: string | undefined): boolean {
@@ -1507,32 +1620,32 @@ function hasValidPasswordHash(hash: string | undefined): boolean {
   return Boolean(salt && hex && hex.length >= 64);
 }
 
-function hashSeedPassword(plain?: string): string {
-  const secret = plain && plain.trim().length > 0 ? plain.trim() : crypto.randomBytes(24).toString('hex');
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(secret, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
 function syncDbIntegrity(schema: DatabaseSchema): boolean {
   let mutated = false;
   const nowIso = new Date().toISOString();
-  const demoSeedPass = process.env.DEMO_USER_PASSWORD?.trim();
 
-  // 1. Normalize users, deduplicate emails, backfill seeded password hashes & defaults
+  // 1. Purge legacy demo login accounts & normalize real users/roles
   const userByEmail = new Map<string, UserRecord>();
   for (const rawUser of schema.users) {
     const cleanEmail = String(rawUser.email || '').trim().toLowerCase();
     const cleanName = String(rawUser.name || 'GreenBasket User').trim();
-    if (!cleanEmail) {
+    if (
+      !cleanEmail ||
+      LEGACY_DEMO_USER_IDS.has(rawUser._id) ||
+      LEGACY_DEMO_EMAILS.has(cleanEmail)
+    ) {
       mutated = true;
       continue;
     }
+
+    const validRole: UserRole =
+      rawUser.role === 'admin' || rawUser.role === 'manager' ? rawUser.role : 'customer';
 
     const user: UserRecord = {
       ...rawUser,
       name: cleanName,
       email: cleanEmail,
+      role: validRole,
       photoUrl: typeof rawUser.photoUrl === 'string' ? rawUser.photoUrl.trim() : '',
       isActive: typeof rawUser.isActive === 'boolean' ? rawUser.isActive : true,
       createdAt: rawUser.createdAt || nowIso,
@@ -1541,15 +1654,11 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
     if (
       user.name !== rawUser.name ||
       user.email !== rawUser.email ||
+      user.role !== rawUser.role ||
       user.photoUrl !== rawUser.photoUrl ||
       user.isActive !== rawUser.isActive ||
       user.createdAt !== rawUser.createdAt
     ) {
-      mutated = true;
-    }
-
-    if (SEEDED_AUTH_USER_IDS.has(user._id) && !hasValidPasswordHash(user.passwordHash)) {
-      user.passwordHash = hashSeedPassword(demoSeedPass);
       mutated = true;
     }
 
@@ -1644,36 +1753,33 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
 function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
   const initialSeed = createInitialSeed();
   const seedProducts = new Map(initialSeed.products.map((p) => [p._id, p]));
+  let mutated = false;
+  // Remove demo-only carts and orders tied to purged demo customer accounts
+  for (const demoId of LEGACY_DEMO_USER_IDS) {
+    if (demoId in schema.carts) {
+      delete schema.carts[demoId];
+      mutated = true;
+    }
+  }
+  const cleanOrders = schema.orders.filter((o) => !LEGACY_DEMO_USER_IDS.has(o.customerId));
+  if (cleanOrders.length !== schema.orders.length) {
+    const validOrderIds = new Set(cleanOrders.map((o) => o._id));
+    schema.orders = cleanOrders;
+    schema.transactions = schema.transactions.filter((t) => validOrderIds.has(t.orderId));
+    mutated = true;
+  }
+
   const seedStores = new Map(initialSeed.stores.map((s) => [s._id, s]));
-  const existingUserIds = new Set(schema.users.map((u) => u._id));
   const existingStoreIds = new Set(schema.stores.map((s) => s._id));
   const existingProductIds = new Set(schema.products.map((p) => p._id));
   const existingCouponCodes = new Set(schema.coupons.map((c) => c.code.toUpperCase()));
   const existingReviewIds = new Set(schema.reviews.map((r) => r._id));
-  let mutated = false;
 
   // Merge new seeded stores without removing existing ones
   for (const store of initialSeed.stores) {
     if (!existingStoreIds.has(store._id)) {
-      schema.stores.push(store);
+      schema.stores.push({ ...store, managerId: undefined });
       existingStoreIds.add(store._id);
-      mutated = true;
-    }
-  }
-
-  // Merge new seeded store managers cleanly (preserving real accounts)
-  for (const user of initialSeed.users) {
-    if (
-      !existingUserIds.has(user._id) &&
-      !schema.users.some((u) => u.email.toLowerCase() === user.email.toLowerCase())
-    ) {
-      schema.users.push({
-        ...user,
-        passwordHash: SEEDED_AUTH_USER_IDS.has(user._id)
-          ? hashSeedPassword(process.env.DEMO_USER_PASSWORD)
-          : user.passwordHash,
-      });
-      existingUserIds.add(user._id);
       mutated = true;
     }
   }
@@ -1749,16 +1855,24 @@ export async function initDb(): Promise<{ engine: 'mongodb' | 'local-json' }> {
       const fromMongo = await connectMongoAndLoad(createInitialSeed);
       if (fromMongo) {
         activeEngine = 'mongodb';
+        mongoLastStatus = 'connected';
+        mongoLastReason = undefined;
         dbCache = enrichCatalog(fromMongo);
         console.log('GreenBasket connected to MongoDB persistence.');
         return { engine: 'mongodb' };
       }
     } catch (err) {
+      mongoLastStatus = 'connection-failed';
+      mongoLastReason = classifyMongoError(err);
+      mongoLastRetryAt = Date.now();
       console.warn(
         'MongoDB unavailable, falling back to local persistent JSON store:',
-        (err as Error).message
+        mongoLastReason
       );
     }
+  } else {
+    mongoLastStatus = 'not-configured';
+    mongoLastReason = undefined;
   }
 
   activeEngine = 'local-json';
@@ -1805,12 +1919,7 @@ export function getDb(): DatabaseSchema {
   return dbCache;
 }
 
-export function saveDb(db: DatabaseSchema): void {
-  dbCache = db;
-  catalogRevision += 1;
-  if (activeEngine === 'mongodb') {
-    queueMongoSync(db);
-  }
+function persistLocalJson(db: DatabaseSchema): void {
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -1823,6 +1932,15 @@ export function saveDb(db: DatabaseSchema): void {
       console.warn('Could not persist local JSON database:', (err as Error).message);
     }
   }
+}
+
+export function saveDb(db: DatabaseSchema): void {
+  dbCache = db;
+  catalogRevision += 1;
+  if (activeEngine === 'mongodb') {
+    queueMongoSync(db);
+  }
+  persistLocalJson(db);
 }
 
 export function toPublicUser(user: UserRecord): PublicUser {

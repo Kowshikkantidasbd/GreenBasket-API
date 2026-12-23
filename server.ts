@@ -13,18 +13,15 @@
  */
 
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { toNodeHandler, fromNodeHeaders } from 'better-auth/node';
 import {
   attachOptionalUser,
   auth,
-  buildClearOAuthStateCookieHeader,
-  buildOAuthStateCookieHeader,
-  buildSessionCookieHeader,
   clearSessionCookie,
   consumeGoogleOAuthState,
   createCorsMiddleware,
@@ -46,12 +43,15 @@ import {
 import {
   aggregateAdminOverviewMongo,
   aggregateManagerOverviewMongo,
+  findUserByEmailFromMongo,
   generateId,
   getCatalogRevision,
   getDb,
+  getMongoDiagnostics,
   getStorageEngine,
   initDb,
   saveDb,
+  saveDbAndSync,
   toPublicUser,
   type CartItem,
   type OrderRecord,
@@ -87,12 +87,7 @@ import {
 } from './pricing.ts';
 import multer from 'multer';
 
-const BACKEND_DIR = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(BACKEND_DIR, '..');
-
-dotenv.config({ path: path.join(ROOT_DIR, '.env') });
-dotenv.config({ path: path.join(ROOT_DIR, '.env.local'), override: true });
-dotenv.config({ path: path.join(BACKEND_DIR, '.env') });
+dotenv.config();
 
 const ALLOWED_UPLOAD_MIMES = new Set([
   'image/jpeg',
@@ -149,7 +144,7 @@ export async function createApp(): Promise<express.Express> {
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use(
     '/src/assets/images',
-    express.static(path.join(ROOT_DIR, 'frontend', 'src', 'assets', 'images'), {
+    express.static(path.resolve(process.cwd(), 'frontend', 'src', 'assets', 'images'), {
       maxAge: '1d',
       setHeaders(res) {
         res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
@@ -166,6 +161,36 @@ export async function createApp(): Promise<express.Express> {
       }
       return originalEnd(...args);
     }) as typeof res.end;
+
+    // Lightweight built-in gzip compression for API JSON payloads >= 1 KB (skips SSE streams)
+    if (
+      req.method !== 'HEAD' &&
+      req.path !== '/ai/assistant/stream' &&
+      /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
+    ) {
+      const originalJson = res.json.bind(res);
+      res.json = ((body: unknown) => {
+        if (
+          res.headersSent ||
+          res.statusCode === 204 ||
+          res.statusCode === 304 ||
+          res.getHeader('Content-Encoding')
+        ) {
+          return originalJson(body);
+        }
+        const payload = JSON.stringify(body);
+        if (!payload || Buffer.byteLength(payload, 'utf8') < 1024) {
+          return originalJson(body);
+        }
+        const compressed = zlib.gzipSync(Buffer.from(payload, 'utf8'), { level: 6 });
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.append('Vary', 'Accept-Encoding');
+        return res.send(compressed);
+      }) as typeof res.json;
+    }
+
     next();
   });
   app.use('/api', attachOptionalUser);
@@ -198,11 +223,13 @@ export async function createApp(): Promise<express.Express> {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     const db = getDb();
+    const mongo = getMongoDiagnostics();
     res.json({
       ok: true,
       service: 'GreenBasket API',
       authEngine: 'BetterAuth + JWT Session',
       storageEngine: getStorageEngine(),
+      ...mongo,
       products: db.products.length,
       stores: db.stores.length,
       counts: {
@@ -217,12 +244,35 @@ export async function createApp(): Promise<express.Express> {
   });
 
   // Expose non-secret auth capabilities for client Google Sign-In routing
-  app.get('/api/auth/providers', (req, res) => {
+  app.get('/api/auth/providers', (_req, res) => {
     res.json({
       betterAuthBasePath: '/api/better-auth',
       googleOAuthConfigured: isGoogleOAuthConfigured(),
-      googleRedirectUri: getGoogleRedirectUri(req),
+      googleRedirectUri: getGoogleRedirectUri(),
     });
+  });
+
+  // First-party top-level popup entry for Google OAuth 2.0 (works even when iframe cookies are blocked)
+  app.get('/api/auth/google/start', (req, res) => {
+    const rawOpenerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
+    if (!isGoogleOAuthConfigured()) {
+      res.status(503).type('html').send(
+        renderOAuthCallbackHtml(
+          false,
+          'Google Sign-In is not configured on this server yet. Please add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.',
+          { targetOrigin: rawOpenerOrigin }
+        )
+      );
+      return;
+    }
+    const role = req.query.role === 'manager' ? 'manager' : 'customer';
+    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin);
+    const secureAttr = redirectUri.startsWith('https://') ? '; Secure' : '';
+    res.setHeader(
+      'Set-Cookie',
+      `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly${secureAttr}; SameSite=None`
+    );
+    res.redirect(302, url);
   });
 
   // Popup-safe Google OAuth 2.0 URL endpoint (PKCE + browser-bound CSRF state cookie)
@@ -234,15 +284,20 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
     const role = req.query.role === 'manager' ? 'manager' : 'customer';
-    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, req);
-    res.setHeader('Set-Cookie', buildOAuthStateCookieHeader(nonce, req));
+    const rawOpenerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
+    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin);
+    const secureAttr = redirectUri.startsWith('https://') ? '; Secure' : '';
+    res.setHeader(
+      'Set-Cookie',
+      `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly${secureAttr}; SameSite=None`
+    );
     res.json({ url, redirectUri });
   });
 
   // Google OAuth 2.0 callback handler (registered with and without trailing slash)
   app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
-    const { clientUrl } = getCallbackBaseUrls(req);
-    const clearStateCookieHeader = buildClearOAuthStateCookieHeader(req);
+    const secureAttr = getGoogleRedirectUri().startsWith('https://') ? '; Secure' : '';
+    const clearStateCookieHeader = `${OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${secureAttr}; SameSite=None`;
     const errorParam = typeof req.query.error === 'string' ? req.query.error : undefined;
     const code = typeof req.query.code === 'string' ? req.query.code : undefined;
     const state = typeof req.query.state === 'string' ? req.query.state : undefined;
@@ -252,7 +307,7 @@ export async function createApp(): Promise<express.Express> {
 
     if (errorParam) {
       res.status(400).type('html').send(
-        renderOAuthCallbackHtml(false, errorParam === 'access_denied' ? 'Google sign-in was cancelled.' : errorParam, clientUrl)
+        renderOAuthCallbackHtml(false, errorParam === 'access_denied' ? 'Google sign-in was cancelled.' : errorParam)
       );
       return;
     }
@@ -260,7 +315,7 @@ export async function createApp(): Promise<express.Express> {
     const pending = consumeGoogleOAuthState(state, nonceCookie);
     if (!code || !pending) {
       res.status(400).type('html').send(
-        renderOAuthCallbackHtml(false, 'Invalid or expired Google sign-in session. Please try again.', clientUrl)
+        renderOAuthCallbackHtml(false, 'Invalid or expired Google sign-in session. Please try again.')
       );
       return;
     }
@@ -273,16 +328,24 @@ export async function createApp(): Promise<express.Express> {
       });
 
       const db = getDb();
-      let user = db.users.find((u) => u.email.toLowerCase() === profile.email);
+      let user =
+        (await findUserByEmailFromMongo(profile.email)) ||
+        db.users.find((u) => u.email.toLowerCase() === profile.email);
+      let createdStore: StoreRecord | undefined;
+      const nowIso = new Date().toISOString();
       if (!user) {
         let storeId: string | undefined;
         let storeName: string | undefined;
         const userId = generateId('user_google');
         if (pending.role === 'manager') {
+          const baseSlug = profile.name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'partner';
           const store: StoreRecord = {
             _id: generateId('store'),
             name: `${profile.name}'s Fresh Store`,
-            slug: `${profile.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-fresh-store-${Date.now().toString(36).slice(-4)}`,
+            slug: `${baseSlug}-store-${Date.now().toString(36).slice(-4)}`,
             neighborhood: 'Partner District',
             description: 'Neighborhood grocery partner.',
             deliveryEta: '35–50 min',
@@ -291,6 +354,7 @@ export async function createApp(): Promise<express.Express> {
             isActive: true,
           };
           db.stores.push(store);
+          createdStore = store;
           storeId = store._id;
           storeName = store.name;
         }
@@ -304,44 +368,48 @@ export async function createApp(): Promise<express.Express> {
           storeId,
           storeName,
           isActive: true,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
+          lastLoginAt: nowIso,
         };
         db.users.push(user);
-        saveDb(db);
+        await saveDbAndSync(db, { user, store: createdStore });
       } else {
-        // Keep existing role/name intact; fill Google avatar if missing
-        let changed = false;
+        // Keep existing role/name intact; fill Google avatar if missing and record last login
         if (!user.photoUrl && profile.photoUrl && isSafeHttpUrl(profile.photoUrl)) {
           user.photoUrl = profile.photoUrl;
-          changed = true;
         }
-        if (changed) saveDb(db);
+        user.lastLoginAt = nowIso;
+        await saveDbAndSync(db, { user });
       }
 
       if (!user.isActive) {
         res.status(403).type('html').send(
-          renderOAuthCallbackHtml(false, 'Your account has been deactivated. Contact an administrator.', clientUrl)
+          renderOAuthCallbackHtml(false, 'Your account has been deactivated. Contact an administrator.', {
+            targetOrigin: pending.openerOrigin,
+          })
         );
         return;
       }
 
       const publicUser = toPublicUser(user);
       const token = signAuthToken(publicUser);
-      let callbackOrigin = clientUrl;
-      try {
-        callbackOrigin = new URL(pending.redirectUri).origin || clientUrl;
-      } catch {
-        // Keep clientUrl fallback
-      }
       res.setHeader('Set-Cookie', [
         clearStateCookieHeader,
-        buildSessionCookieHeader(token, req),
+        `gb_session=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; Secure; SameSite=None`,
       ]);
-      res.type('html').send(renderOAuthCallbackHtml(true, undefined, callbackOrigin, token));
+      res.type('html').send(
+        renderOAuthCallbackHtml(true, undefined, {
+          targetOrigin: pending.openerOrigin,
+          token,
+          user: publicUser,
+        })
+      );
     } catch (err) {
       console.error('Google OAuth callback error:', err);
       res.status(500).type('html').send(
-        renderOAuthCallbackHtml(false, (err as Error).message || 'Google sign-in failed.', clientUrl)
+        renderOAuthCallbackHtml(false, (err as Error).message || 'Google sign-in failed.', {
+          targetOrigin: pending.openerOrigin,
+        })
       );
     }
   });
@@ -439,7 +507,7 @@ export async function createApp(): Promise<express.Express> {
   });
 
   // One-time Admin bootstrap/claim when ADMIN_PASSCODE env var is unset and no admin exists yet
-  app.post('/api/auth/claim-admin', (req, res) => {
+  app.post('/api/auth/claim-admin', async (req, res) => {
     const db = getDb();
     if (process.env.ADMIN_PASSCODE?.trim()) {
       res.status(403).json({ message: 'Admin passcode is managed by environment configuration.' });
@@ -455,7 +523,7 @@ export async function createApp(): Promise<express.Express> {
     const cleanName = String(name || 'Platform Administrator').trim();
     const cleanPass = String(password || '');
 
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       res.status(400).json({ message: 'Please provide a valid admin email address.' });
       return;
     }
@@ -469,6 +537,7 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const adminUser: UserRecord = {
       _id: generateId('user_admin'),
       name: cleanName,
@@ -477,18 +546,19 @@ export async function createApp(): Promise<express.Express> {
       photoUrl: '',
       role: 'admin',
       isActive: true,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
     };
     db.users.push(adminUser);
-    saveDb(db);
+    await saveDbAndSync(db, { user: adminUser });
 
     const publicUser = toPublicUser(adminUser);
     const token = signAuthToken(publicUser);
-    setSessionCookie(res, token, req);
+    setSessionCookie(res, token);
     res.status(201).json({ user: publicUser, token });
   });
 
-  // Register (Normal User or Store Manager)
+  // Register (Normal User or Store Manager) — saves immediately to MongoDB & signs user in
   app.post('/api/auth/register', async (req, res) => {
     const db = getDb();
     const { name, email, photoUrl, password, role, storeName } = req.body ?? {};
@@ -497,17 +567,23 @@ export async function createApp(): Promise<express.Express> {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPhoto = String(photoUrl || '').trim();
     const cleanPassword = String(password || '');
-    const selectedRole = role === 'manager' ? 'manager' : 'customer';
+    const rawRole = role === undefined || role === '' ? 'customer' : String(role).trim().toLowerCase();
+
+    if (rawRole !== 'customer' && rawRole !== 'manager') {
+      res.status(400).json({ message: 'Invalid role selected. Choose Customer or Store Manager.' });
+      return;
+    }
+    const selectedRole: 'customer' | 'manager' = rawRole;
 
     if (!cleanName || cleanName.length < 2) {
       res.status(400).json({ message: 'Full name must be at least 2 characters.' });
       return;
     }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       res.status(400).json({ message: 'Please enter a valid email address.' });
       return;
     }
-    if (!isSafeHttpUrl(cleanPhoto)) {
+    if (cleanPhoto && !isSafeHttpUrl(cleanPhoto)) {
       res.status(400).json({ message: 'Photo URL must be a valid http(s) URL.' });
       return;
     }
@@ -516,32 +592,44 @@ export async function createApp(): Promise<express.Express> {
       res.status(400).json({ message: pwCheck.errors[0], errors: pwCheck.errors });
       return;
     }
-    if (db.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
-      res.status(409).json({ message: 'An account with this email already exists.' });
+    const existingUser =
+      (await findUserByEmailFromMongo(cleanEmail)) ||
+      db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (existingUser) {
+      res.status(409).json({ message: 'An account with this email already exists. Please sign in.' });
       return;
     }
 
-    let assignedStoreId: string | undefined;
-    let assignedStoreName: string | undefined;
-
     if (selectedRole === 'manager') {
-      const requestedStoreName = String(storeName || `${cleanName}'s Market`).trim();
+      const requestedStoreName = String(storeName || '').trim();
+      if (requestedStoreName.length < 2) {
+        res.status(400).json({ message: 'Store name must be at least 2 characters for Store Manager accounts.' });
+        return;
+      }
+      const baseSlug =
+        requestedStoreName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'partner-store';
+      const uniqueSlug = db.stores.some((s) => s.slug === baseSlug)
+        ? `${baseSlug}-${Date.now().toString(36).slice(-4)}`
+        : baseSlug;
+
+      const userId = generateId('user');
       const newStore: StoreRecord = {
         _id: generateId('store'),
         name: requestedStoreName,
-        slug: requestedStoreName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
+        slug: uniqueSlug,
         neighborhood: 'Local Partner Store',
         description: 'Fresh neighborhood grocery partner on GreenBasket.',
         deliveryEta: '35–50 min',
         rating: 4.8,
+        managerId: userId,
         isActive: true,
       };
-      const userId = generateId('user');
-      newStore.managerId = userId;
       db.stores.push(newStore);
-      assignedStoreId = newStore._id;
-      assignedStoreName = newStore.name;
 
+      const nowIso = new Date().toISOString();
       const newUser: UserRecord = {
         _id: userId,
         name: cleanName,
@@ -549,37 +637,27 @@ export async function createApp(): Promise<express.Express> {
         passwordHash: hashPassword(cleanPassword),
         photoUrl: cleanPhoto,
         role: 'manager',
-        storeId: assignedStoreId,
-        storeName: assignedStoreName,
+        storeId: newStore._id,
+        storeName: newStore.name,
         isActive: true,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
       };
       db.users.push(newUser);
-      saveDb(db);
+      await saveDbAndSync(db, { user: newUser, store: newStore });
 
-      try {
-        await auth.api.signUpEmail({
-          body: {
-            name: cleanName,
-            email: cleanEmail,
-            password: cleanPassword,
-            role: 'manager',
-            storeId: assignedStoreId,
-            storeName: assignedStoreName,
-            isActive: true,
-          },
-        });
-      } catch {
-        // Non-blocking BetterAuth mirror
-      }
-
+      const publicUser = toPublicUser(newUser);
+      const token = signAuthToken(publicUser);
+      setSessionCookie(res, token);
       res.status(201).json({
-        message: 'Registration successful! Please sign in.',
-        user: toPublicUser(newUser),
+        message: 'Store Manager account created successfully!',
+        user: publicUser,
+        token,
       });
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const newCustomer: UserRecord = {
       _id: generateId('user'),
       name: cleanName,
@@ -588,33 +666,24 @@ export async function createApp(): Promise<express.Express> {
       photoUrl: cleanPhoto,
       role: 'customer',
       isActive: true,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
     };
     db.users.push(newCustomer);
-    saveDb(db);
+    await saveDbAndSync(db, { user: newCustomer });
 
-    try {
-      await auth.api.signUpEmail({
-        body: {
-          name: cleanName,
-          email: cleanEmail,
-          password: cleanPassword,
-          role: 'customer',
-          isActive: true,
-        },
-      });
-    } catch {
-      // Non-blocking BetterAuth mirror
-    }
-
+    const publicUser = toPublicUser(newCustomer);
+    const token = signAuthToken(publicUser);
+    setSessionCookie(res, token);
     res.status(201).json({
-      message: 'Registration successful! Please sign in.',
-      user: toPublicUser(newCustomer),
+      message: 'Account created successfully!',
+      user: publicUser,
+      token,
     });
   });
 
-  // Login (Email + Password)
-  app.post('/api/auth/login', (req, res) => {
+  // Login (Email + Password) — strictly requires a registered account
+  app.post('/api/auth/login', async (req, res) => {
     const db = getDb();
     const { email, password } = req.body ?? {};
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -626,7 +695,10 @@ export async function createApp(): Promise<express.Express> {
     }
 
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
-    const existing = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    const existing =
+      (await findUserByEmailFromMongo(cleanEmail)) ||
+      db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    const nowIso = new Date().toISOString();
 
     if (envPasscode && cleanPassword === envPasscode && (!existing || existing.role === 'admin')) {
       let adminUser = existing;
@@ -639,19 +711,34 @@ export async function createApp(): Promise<express.Express> {
           photoUrl: '',
           role: 'admin',
           isActive: true,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
+          lastLoginAt: nowIso,
         };
         db.users.push(adminUser);
-        saveDb(db);
+      } else {
+        adminUser.lastLoginAt = nowIso;
       }
+      await saveDbAndSync(db, { user: adminUser });
       const publicUser = toPublicUser(adminUser);
       const token = signAuthToken(publicUser);
-      setSessionCookie(res, token, req);
+      setSessionCookie(res, token);
       res.json({ user: publicUser, token });
       return;
     }
 
-    if (!existing || !verifyPassword(cleanPassword, existing.passwordHash)) {
+    if (!existing) {
+      res.status(401).json({
+        message: 'No account found with this email. Please create an account first.',
+      });
+      return;
+    }
+    if (!existing.passwordHash) {
+      res.status(401).json({
+        message: 'This account uses Google Sign-In. Please click "Continue with Google".',
+      });
+      return;
+    }
+    if (!verifyPassword(cleanPassword, existing.passwordHash)) {
       res.status(401).json({ message: 'Invalid email or password.' });
       return;
     }
@@ -660,113 +747,34 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
+    existing.lastLoginAt = nowIso;
+    await saveDbAndSync(db, { user: existing });
+
     const publicUser = toPublicUser(existing);
     const token = signAuthToken(publicUser);
-    setSessionCookie(res, token, req);
+    setSessionCookie(res, token);
     res.json({ user: publicUser, token });
   });
 
-  // Demo quick sign-in for Customer or Store Manager
-  app.post('/api/auth/demo-login', (req, res) => {
-    const db = getDb();
-    const role = req.body?.role === 'manager' ? 'manager' : 'customer';
-    const user =
-      role === 'manager'
-        ? db.users.find((u) => u._id === 'user_mgr_meadowbrook') ||
-          db.users.find((u) => u.role === 'manager' && u.isActive)
-        : db.users.find((u) => u._id === 'user_cust_demo') ||
-          db.users.find((u) => u.role === 'customer' && u.isActive);
-
-    if (!user) {
-      res.status(404).json({ message: 'Demo account unavailable.' });
-      return;
-    }
-    if (!user.isActive) {
-      res.status(403).json({ message: 'This demo account is currently deactivated.' });
-      return;
-    }
-
-    const publicUser = toPublicUser(user);
-    const token = signAuthToken(publicUser);
-    setSessionCookie(res, token, req);
-    res.json({ user: publicUser, token });
+  // Demo quick sign-in disabled — real registration or Google Sign-In is required
+  app.post('/api/auth/demo-login', (_req, res) => {
+    res.status(403).json({
+      message: 'Demo login is disabled. Please create an account or sign in with Google.',
+    });
   });
 
-  // Google Social Login preview fallback endpoint (disabled unless ENABLE_MOCK_GOOGLE_AUTH=true)
-  app.post('/api/auth/google', (req, res) => {
+  // Disable fake/demo Google login fallback so "Continue with Google" always uses real Google OAuth
+  app.post('/api/auth/google', (_req, res) => {
     if (isGoogleOAuthConfigured()) {
       res.status(403).json({
         message: 'Please use the Google Sign-In popup to continue.',
       });
       return;
     }
-    if (process.env.ENABLE_MOCK_GOOGLE_AUTH !== 'true') {
-      res.status(503).json({
-        message:
-          'Real Google Sign-In is not configured on this server yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET). Please add them in backend/.env or Vercel Environment Variables.',
-      });
-      return;
-    }
-    const db = getDb();
-    const name = String(req.body?.name || 'Google Shopper').trim();
-    const email = String(req.body?.email || 'google.shopper@greenbasket.app').trim().toLowerCase();
-    const photoUrl = String(req.body?.photoUrl || '').trim();
-    const requestedRole = req.body?.role === 'manager' ? 'manager' : 'customer';
-
-    if (!email.includes('@')) {
-      res.status(400).json({ message: 'Valid email required for Google login.' });
-      return;
-    }
-
-    let user = db.users.find((u) => u.email.toLowerCase() === email);
-    if (!user) {
-      let storeId: string | undefined;
-      let storeName: string | undefined;
-      const userId = generateId('user_google');
-      if (requestedRole === 'manager') {
-        const store: StoreRecord = {
-          _id: generateId('store'),
-          name: `${name}'s Fresh Store`,
-          slug: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}-fresh-store-${Date.now().toString(36).slice(-4)}`,
-          neighborhood: 'Partner District',
-          description: 'Neighborhood grocery partner.',
-          deliveryEta: '35–50 min',
-          rating: 4.8,
-          managerId: userId,
-          isActive: true,
-        };
-        db.stores.push(store);
-        storeId = store._id;
-        storeName = store.name;
-      }
-      user = {
-        _id: userId,
-        name,
-        email,
-        passwordHash: '',
-        photoUrl: isSafeHttpUrl(photoUrl) ? photoUrl : '',
-        role: requestedRole,
-        storeId,
-        storeName,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-      };
-      db.users.push(user);
-      saveDb(db);
-    } else if (!user.photoUrl && photoUrl && isSafeHttpUrl(photoUrl)) {
-      user.photoUrl = photoUrl;
-      saveDb(db);
-    }
-
-    if (!user.isActive) {
-      res.status(403).json({ message: 'Your account is deactivated.' });
-      return;
-    }
-
-    const publicUser = toPublicUser(user);
-    const token = signAuthToken(publicUser);
-    setSessionCookie(res, token, req);
-    res.json({ user: publicUser, token, mode: 'preview' });
+    res.status(503).json({
+      message:
+        'Google Sign-In is not configured on this server yet. Please add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment variables, or use email and password login.',
+    });
   });
 
   const pendingPasswordResets = new Map<string, { email: string; expiresAt: number }>();
@@ -833,12 +841,12 @@ export async function createApp(): Promise<express.Express> {
     } catch {
       // Ignore if no BetterAuth session cookie was active
     }
-    clearSessionCookie(res, req);
+    clearSessionCookie(res);
     res.json({ ok: true });
   });
 
   // Update own profile
-  app.patch('/api/profile', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/profile', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const user = db.users.find((u) => u._id === req.user!._id);
     if (!user) {
@@ -863,7 +871,7 @@ export async function createApp(): Promise<express.Express> {
     }
     if (typeof phone === 'string') user.phone = phone.trim();
     if (typeof address === 'string') user.address = address.trim();
-    saveDb(db);
+    await saveDbAndSync(db, { user });
     res.json({ user: toPublicUser(user) });
   });
 
@@ -1723,10 +1731,6 @@ export async function createApp(): Promise<express.Express> {
       res.status(404).json({ message: 'Order not found.' });
       return;
     }
-    if (order.orderStatus === 'Cancelled') {
-      res.status(400).json({ message: 'This order is already cancelled.' });
-      return;
-    }
     if (order.orderStatus === 'Delivered' || order.orderStatus === 'Out for Delivery') {
       res.status(400).json({ message: 'Orders already out for delivery or delivered cannot be cancelled.' });
       return;
@@ -2341,19 +2345,62 @@ export async function createApp(): Promise<express.Express> {
   // -------------------------------------------------------------------------
 
   const isVercel = Boolean(process.env.VERCEL);
-  const distDir = path.join(ROOT_DIR, 'dist');
-  const frontendViteConfig = path.join(ROOT_DIR, 'frontend', 'vite.config.ts');
-  const hasFrontendConfig = fs.existsSync(frontendViteConfig);
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const hasFrontendConfig = fs.existsSync(
+    path.resolve(process.cwd(), 'frontend', 'vite.config.ts')
+  );
 
   if (!IS_PROD && !isVercel && hasFrontendConfig) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      configFile: frontendViteConfig,
+      configFile: path.resolve(process.cwd(), 'frontend', 'vite.config.ts'),
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else if (!isVercel && fs.existsSync(path.join(distDir, 'index.html'))) {
+    // Serve gzipped JS/CSS/SVG assets on self-hosted production servers when client supports gzip
+    const COMPRESSIBLE_EXT_MIME: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+    };
+    const gzipAssetCache = new Map<string, Buffer>();
+    app.get('/assets/*', (req, res, next) => {
+      if (!/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+        next();
+        return;
+      }
+      const ext = path.extname(req.path).toLowerCase();
+      const mime = COMPRESSIBLE_EXT_MIME[ext];
+      if (!mime) {
+        next();
+        return;
+      }
+      const resolved = path.resolve(distDir, `.${req.path}`);
+      if (!resolved.startsWith(path.join(distDir, 'assets') + path.sep) || !fs.existsSync(resolved)) {
+        next();
+        return;
+      }
+      try {
+        let compressed = gzipAssetCache.get(resolved);
+        if (!compressed) {
+          compressed = zlib.gzipSync(fs.readFileSync(resolved), { level: 6 });
+          gzipAssetCache.set(resolved, compressed);
+        }
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+        res.append('Vary', 'Accept-Encoding');
+        res.send(compressed);
+      } catch {
+        next();
+      }
+    });
+
     app.use(
       express.static(distDir, {
         maxAge: '1h',

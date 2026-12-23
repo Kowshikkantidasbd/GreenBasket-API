@@ -30,9 +30,6 @@ export function getAllowedOrigins(): string[] {
     'http://localhost:3000',
     'http://127.0.0.1:3000',
     'http://localhost:5173',
-    'http://127.0.0.1:5173',
-    'https://green-basket-eight-omega.vercel.app',
-    'https://greenbasket-api-xi.vercel.app',
   ]);
 
   const envUrls = [
@@ -56,13 +53,12 @@ export function getAllowedOrigins(): string[] {
   return Array.from(origins);
 }
 
-export function isAllowedOrigin(origin: string): boolean {
+export function isAllowedOrigin(requestOrigin: string | undefined): boolean {
+  if (!requestOrigin) return false;
   const allowed = getAllowedOrigins();
-  if (allowed.includes(origin)) {
-    return true;
-  }
+  if (allowed.includes(requestOrigin)) return true;
   try {
-    const parsed = new URL(origin);
+    const parsed = new URL(requestOrigin);
     // Allow AI Studio & Vercel HTTPS preview/production subdomains
     if (
       parsed.protocol === 'https:' &&
@@ -81,11 +77,7 @@ export function createCorsMiddleware() {
   return cors({
     origin(requestOrigin, callback) {
       // Allow same-origin / server-to-server requests with no Origin header
-      if (!requestOrigin) {
-        callback(null, true);
-        return;
-      }
-      if (isAllowedOrigin(requestOrigin)) {
+      if (!requestOrigin || isAllowedOrigin(requestOrigin)) {
         callback(null, true);
         return;
       }
@@ -110,11 +102,26 @@ const betterAuthMemoryDb: Record<string, Array<Record<string, unknown>>> = {
   verification: [],
 };
 
+function cleanEnvValue(raw: string | undefined): string {
+  const trimmed = raw?.trim() || '';
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function getAppBaseUrl(): string {
   const candidates = [
-    process.env.APP_URL?.trim(),
-    process.env.BETTER_AUTH_URL?.trim(),
-    process.env.SERVER_URL?.trim(),
+    cleanEnvValue(process.env.APP_URL),
+    cleanEnvValue(process.env.BETTER_AUTH_URL),
+    cleanEnvValue(process.env.SERVER_URL),
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${cleanEnvValue(process.env.VERCEL_PROJECT_PRODUCTION_URL)}`
+      : '',
+    process.env.VERCEL_URL ? `https://${cleanEnvValue(process.env.VERCEL_URL)}` : '',
   ];
   for (const raw of candidates) {
     if (raw && raw !== 'MY_APP_URL') {
@@ -130,8 +137,8 @@ function getBetterAuthBaseUrl(): string {
 }
 
 export function isGoogleOAuthConfigured(): boolean {
-  const id = process.env.GOOGLE_CLIENT_ID?.trim() || '';
-  const secret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
+  const id = cleanEnvValue(process.env.GOOGLE_CLIENT_ID);
+  const secret = cleanEnvValue(process.env.GOOGLE_CLIENT_SECRET);
   return Boolean(
     id &&
       secret &&
@@ -146,22 +153,40 @@ export function isGoogleOAuthConfigured(): boolean {
 
 export const OAUTH_STATE_COOKIE_NAME = 'oauth_state_nonce';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const MAX_PENDING_OAUTH_STATES = 500;
+const MAX_USED_OAUTH_JTIS = 1000;
 
 interface PendingGoogleState {
   nonceHash: string;
   codeVerifier: string;
   role: 'customer' | 'manager';
   redirectUri: string;
+  openerOrigin: string;
   expiresAt: number;
 }
 
+interface EncodedOAuthState {
+  j: string; // replay guard id
+  n: string; // sha256(cookieNonce)
+  v: string; // PKCE codeVerifier
+  r: 'customer' | 'manager';
+  u: string; // redirectUri
+  o: string; // validated openerOrigin
+  e: number; // expiresAt ms
+}
+
 const oauthGlobal = globalThis as typeof globalThis & {
-  __gbGoogleOAuthStates?: Map<string, PendingGoogleState>;
-  __gbConsumedOAuthJtis?: Set<string>;
+  __gbUsedOAuthJtis?: Map<string, number>;
 };
-const pendingGoogleStates = (oauthGlobal.__gbGoogleOAuthStates ??= new Map());
-const consumedOAuthJtis = (oauthGlobal.__gbConsumedOAuthJtis ??= new Set());
+const usedOAuthJtis = (oauthGlobal.__gbUsedOAuthJtis ??= new Map());
+
+function getOAuthStateKey(): Buffer {
+  const seed =
+    cleanEnvValue(process.env.JWT_SECRET) ||
+    cleanEnvValue(process.env.BETTER_AUTH_SECRET) ||
+    cleanEnvValue(process.env.GOOGLE_CLIENT_SECRET) ||
+    EPHEMERAL_BETTER_AUTH_SECRET;
+  return crypto.createHash('sha256').update(`gb-oauth-state:${seed}`, 'utf8').digest();
+}
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -171,119 +196,98 @@ function toBase64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function getRequestOrigin(req?: Request): string {
-  if (req) {
-    const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'http';
-    const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host');
-    if (host) {
-      try {
-        const parsed = new URL(`${proto}://${host}`);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          return parsed.origin;
-        }
-      } catch {
-        // Fallback below
-      }
+function fromBase64Url(str: string): Buffer {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+function encryptOAuthState(payload: EncodedOAuthState): string {
+  const key = getOAuthStateKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return toBase64Url(Buffer.concat([iv, tag, ciphertext]));
+}
+
+function decryptOAuthState(token: string): EncodedOAuthState | null {
+  try {
+    const raw = fromBase64Url(token);
+    if (raw.length < 29) return null;
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const key = getOAuthStateKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const json = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(json) as Partial<EncodedOAuthState>;
+    if (
+      !parsed ||
+      typeof parsed.j !== 'string' ||
+      typeof parsed.n !== 'string' ||
+      typeof parsed.v !== 'string' ||
+      (parsed.r !== 'customer' && parsed.r !== 'manager') ||
+      typeof parsed.u !== 'string' ||
+      typeof parsed.o !== 'string' ||
+      typeof parsed.e !== 'number'
+    ) {
+      return null;
+    }
+    return parsed as EncodedOAuthState;
+  } catch {
+    return null;
+  }
+}
+
+export function getGoogleRedirectUri(): string {
+  return `${getAppBaseUrl()}/auth/callback`;
+}
+
+export function resolveSafeOpenerOrigin(rawOrigin: string | undefined): string {
+  if (rawOrigin) {
+    try {
+      const origin = new URL(rawOrigin).origin;
+      if (isAllowedOrigin(origin)) return origin;
+    } catch {
+      // Ignore invalid origin
     }
   }
   return getAppBaseUrl();
 }
 
-export function getGoogleRedirectUri(req?: Request): string {
-  const explicit = process.env.GOOGLE_REDIRECT_URI?.trim();
-  if (explicit && explicit !== 'MY_APP_URL') {
-    return explicit.replace(/\/+$/, '');
-  }
-
-  const candidateOrigin =
-    (typeof req?.query?.origin === 'string' ? req.query.origin.trim() : '') ||
-    (typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '');
-  if (candidateOrigin) {
-    try {
-      const parsed = new URL(candidateOrigin);
-      if (
-        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        isAllowedOrigin(parsed.origin)
-      ) {
-        return `${parsed.origin}/auth/callback`;
-      }
-    } catch {
-      // Fall through to configured base URL
-    }
-  }
-
-  const configured =
-    process.env.APP_URL?.trim() ||
-    process.env.BETTER_AUTH_URL?.trim() ||
-    process.env.SERVER_URL?.trim();
-  if (configured && configured !== 'MY_APP_URL') {
-    return `${configured.replace(/\/+$/, '')}/auth/callback`;
-  }
-  return `${getRequestOrigin(req).replace(/\/+$/, '')}/auth/callback`;
-}
-
 export function createGoogleAuthUrl(
   role: 'customer' | 'manager' = 'customer',
-  req?: Request
+  openerOrigin?: string
 ): {
   url: string;
   nonce: string;
   redirectUri: string;
+  openerOrigin: string;
 } {
-  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
-  const redirectUri = getGoogleRedirectUri(req);
+  const clientId = cleanEnvValue(process.env.GOOGLE_CLIENT_ID);
+  const redirectUri = getGoogleRedirectUri();
+  const safeOpenerOrigin = resolveSafeOpenerOrigin(openerOrigin);
 
   const now = Date.now();
-  for (const [key, entry] of pendingGoogleStates.entries()) {
-    if (entry.expiresAt <= now) pendingGoogleStates.delete(key);
-  }
-  while (pendingGoogleStates.size >= MAX_PENDING_OAUTH_STATES) {
-    const oldestKey = pendingGoogleStates.keys().next().value;
-    if (!oldestKey) break;
-    pendingGoogleStates.delete(oldestKey);
+  for (const [jti, exp] of usedOAuthJtis.entries()) {
+    if (exp <= now) usedOAuthJtis.delete(jti);
   }
 
   const nonce = crypto.randomBytes(32).toString('hex');
-  const nonceHash = sha256Hex(nonce);
-  const jti = crypto.randomBytes(16).toString('hex');
   const codeVerifier = toBase64Url(crypto.randomBytes(32));
   const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
 
-  // Stateless signed `state` token so OAuth works reliably across serverless cold starts
-  // and even if a browser drops cross-site/partitioned cookies on the popup redirect.
-  const state = jwt.sign(
-    {
-      typ: 'gb_oauth_state_v2',
-      jti,
-      nh: nonceHash,
-      cv: codeVerifier,
-      role,
-      ru: redirectUri,
-    },
-    getJwtSecret(),
-    { expiresIn: '10m' }
-  );
-
-  pendingGoogleStates.set(state, {
-    nonceHash,
-    codeVerifier,
-    role,
-    redirectUri,
-    expiresAt: now + OAUTH_STATE_TTL_MS,
+  const state = encryptOAuthState({
+    j: crypto.randomBytes(12).toString('hex'),
+    n: sha256Hex(nonce),
+    v: codeVerifier,
+    r: role,
+    u: redirectUri,
+    o: safeOpenerOrigin,
+    e: now + OAUTH_STATE_TTL_MS,
   });
-
-  const stateCookieValue = jwt.sign(
-    {
-      st: sha256Hex(state),
-      nh: nonceHash,
-      cv: codeVerifier,
-      role,
-      ru: redirectUri,
-      typ: 'gb_oauth_state',
-    },
-    getJwtSecret(),
-    { expiresIn: '10m' }
-  );
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -298,8 +302,9 @@ export function createGoogleAuthUrl(
 
   return {
     url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-    nonce: stateCookieValue,
+    nonce,
     redirectUri,
+    openerOrigin: safeOpenerOrigin,
   };
 }
 
@@ -307,122 +312,35 @@ export function consumeGoogleOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
 ): PendingGoogleState | null {
-  if (!incomingState) return null;
+  if (!incomingState || !cookieNonce) return null;
+  const payload = decryptOAuthState(incomingState);
+  if (!payload) return null;
 
-  // 1. Verify signed v2 `state` token (self-contained + optional cookie binding)
-  try {
-    const decodedState = jwt.verify(incomingState, getJwtSecret()) as {
-      typ?: string;
-      jti?: string;
-      nh?: string;
-      cv?: string;
-      role?: string;
-      ru?: string;
-    };
-    if (
-      decodedState?.typ === 'gb_oauth_state_v2' &&
-      decodedState.jti &&
-      decodedState.nh &&
-      decodedState.cv &&
-      decodedState.ru
-    ) {
-      if (consumedOAuthJtis.has(decodedState.jti)) {
-        return null;
-      }
-      // Validate redirectUri origin is still allowed
-      try {
-        const parsedRu = new URL(decodedState.ru);
-        if (!isAllowedOrigin(parsedRu.origin)) return null;
-      } catch {
-        return null;
-      }
+  const now = Date.now();
+  if (payload.e <= now) return null;
+  if (usedOAuthJtis.has(payload.j)) return null;
 
-      // If the browser sent our state cookie, ensure it matches this exact OAuth request
-      if (cookieNonce) {
-        let cookieMatches = false;
-        try {
-          const decodedCookie = jwt.verify(cookieNonce, getJwtSecret()) as {
-            typ?: string;
-            st?: string;
-            nh?: string;
-          };
-          if (decodedCookie?.typ === 'gb_oauth_state') {
-            if (decodedCookie.nh && decodedCookie.nh === decodedState.nh) {
-              cookieMatches = true;
-            } else if (decodedCookie.st && decodedCookie.st === sha256Hex(incomingState)) {
-              cookieMatches = true;
-            }
-          }
-        } catch {
-          // Check raw nonce fallback
-          if (sha256Hex(cookieNonce) === decodedState.nh) {
-            cookieMatches = true;
-          }
-        }
-        if (!cookieMatches) return null;
-      }
-
-      if (consumedOAuthJtis.size >= 1000) {
-        const oldest = consumedOAuthJtis.values().next().value;
-        if (oldest) consumedOAuthJtis.delete(oldest);
-      }
-      consumedOAuthJtis.add(decodedState.jti);
-      pendingGoogleStates.delete(incomingState);
-
-      return {
-        nonceHash: decodedState.nh,
-        codeVerifier: decodedState.cv,
-        role: decodedState.role === 'manager' ? 'manager' : 'customer',
-        redirectUri: decodedState.ru,
-        expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
-      };
-    }
-  } catch {
-    // Fall through to legacy v1 state + cookie checks for in-flight logins
-  }
-
-  if (!cookieNonce) return null;
-
-  // 2. Legacy: verify stateless signed JWT state cookie
-  try {
-    const decoded = jwt.verify(cookieNonce, getJwtSecret()) as {
-      typ?: string;
-      st?: string;
-      cv?: string;
-      role?: string;
-      ru?: string;
-    };
-    if (decoded?.typ === 'gb_oauth_state' && decoded.st && decoded.cv && decoded.ru) {
-      const expectedBuf = Buffer.from(decoded.st, 'utf8');
-      const actualBuf = Buffer.from(sha256Hex(incomingState), 'utf8');
-      if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-        pendingGoogleStates.delete(incomingState);
-        return {
-          nonceHash: decoded.st,
-          codeVerifier: decoded.cv,
-          role: decoded.role === 'manager' ? 'manager' : 'customer',
-          redirectUri: decoded.ru,
-          expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
-        };
-      }
-      return null;
-    }
-  } catch {
-    // Fall through to legacy in-memory map check for same-process cookies
-  }
-
-  // 3. Fallback: in-memory single-use map
-  const entry = pendingGoogleStates.get(incomingState);
-  if (!entry) return null;
-  pendingGoogleStates.delete(incomingState); // Single-use
-  if (entry.expiresAt <= Date.now()) return null;
-
-  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
+  const expectedBuf = Buffer.from(payload.n, 'utf8');
   const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
   if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
     return null;
   }
-  return entry;
+
+  while (usedOAuthJtis.size >= MAX_USED_OAUTH_JTIS) {
+    const oldest = usedOAuthJtis.keys().next().value;
+    if (!oldest) break;
+    usedOAuthJtis.delete(oldest);
+  }
+  usedOAuthJtis.set(payload.j, payload.e);
+
+  return {
+    nonceHash: payload.n,
+    codeVerifier: payload.v,
+    role: payload.r,
+    redirectUri: payload.u,
+    openerOrigin: payload.o,
+    expiresAt: payload.e,
+  };
 }
 
 export async function exchangeGoogleCodeForProfile(params: {
@@ -430,8 +348,8 @@ export async function exchangeGoogleCodeForProfile(params: {
   codeVerifier: string;
   redirectUri: string;
 }): Promise<{ name: string; email: string; photoUrl: string }> {
-  const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
+  const clientId = cleanEnvValue(process.env.GOOGLE_CLIENT_ID);
+  const clientSecret = cleanEnvValue(process.env.GOOGLE_CLIENT_SECRET);
 
   const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
@@ -490,28 +408,25 @@ export async function exchangeGoogleCodeForProfile(params: {
 export function renderOAuthCallbackHtml(
   success: boolean,
   errorMessage?: string,
-  targetOrigin?: string,
-  token?: string
+  options?: {
+    targetOrigin?: string;
+    token?: string;
+    user?: PublicUser;
+  }
 ): string {
+  const safeTargetOrigin = resolveSafeOpenerOrigin(options?.targetOrigin);
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS', ...(token ? { token } : {}) }
+    ? {
+        type: 'OAUTH_AUTH_SUCCESS',
+        ...(options?.token ? { token: options.token } : {}),
+        ...(options?.user ? { user: options.user } : {}),
+      }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google sign-in failed.' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
-  let safeTargetOrigin = '';
-  if (targetOrigin) {
-    try {
-      const parsed = new URL(targetOrigin);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        safeTargetOrigin = parsed.origin;
-      }
-    } catch {
-      safeTargetOrigin = '';
-    }
-  }
   const safeOriginJson = JSON.stringify(safeTargetOrigin).replace(/</g, '\\u003c');
   const statusText = success
     ? 'Google sign-in successful. Closing this window...'
-    : 'Google sign-in could not be completed. You can close this window and try again.';
+    : errorMessage || 'Google sign-in could not be completed. You can close this window and try again.';
 
   return `<!doctype html>
 <html>
@@ -520,22 +435,22 @@ export function renderOAuthCallbackHtml(
     <script>
       (function () {
         var msg = ${safeJson};
-        var configuredOrigin = ${safeOriginJson};
-        var postOrigin = configuredOrigin || window.location.origin;
-        var redirectBase = configuredOrigin || '';
+        var targetOrigin = ${safeOriginJson};
         if (window.opener) {
           try {
-            window.opener.postMessage(msg, postOrigin);
+            window.opener.postMessage(msg, targetOrigin);
           } catch (e) {
-            try { window.opener.postMessage(msg, window.location.origin); } catch (e2) {}
+            try {
+              window.opener.postMessage(msg, window.location.origin);
+            } catch (e2) {}
           }
           window.close();
         } else {
-          window.location.href = redirectBase + (msg.type === 'OAUTH_AUTH_SUCCESS' ? '/dashboard' : '/login');
+          window.location.href = targetOrigin + (msg.type === 'OAUTH_AUTH_SUCCESS' ? '/dashboard' : '/login');
         }
       })();
     </script>
-    <p>${statusText}</p>
+    <p>${statusText.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>
   </body>
 </html>`;
 }
@@ -587,8 +502,8 @@ export const auth = betterAuth({
   advanced: {
     defaultCookieAttributes: {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
-      sameSite: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL) ? 'none' : 'lax',
+      secure: true,
+      sameSite: 'none',
     },
   },
 });
@@ -611,18 +526,7 @@ export async function getBetterAuthSession(headers: IncomingHttpHeaders) {
 const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getJwtSecret(): string {
-  const raw = process.env.JWT_SECRET?.trim();
-  if (raw && !raw.startsWith('REPLACE_WITH_')) {
-    return raw;
-  }
-  const fallback =
-    process.env.BETTER_AUTH_SECRET?.trim() ||
-    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-    process.env.MONGODB_URI?.trim();
-  if (fallback && !/^(REPLACE_WITH_|OPTIONAL_)/i.test(fallback)) {
-    return sha256Hex(`greenbasket-jwt::${fallback}`);
-  }
-  return EPHEMERAL_JWT_SECRET;
+  return process.env.JWT_SECRET?.trim() || EPHEMERAL_JWT_SECRET;
 }
 
 export const SESSION_COOKIE_NAME = 'gb_session';
@@ -696,54 +600,18 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
-export function shouldUseSecureCookie(req?: Request): boolean {
-  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) return true;
-  if (!req) return false;
-  const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
-  return Boolean(req.secure || proto === 'https');
+export function setSessionCookie(res: Response, token: string): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; Secure; SameSite=None`
+  );
 }
 
-export function buildSessionCookieHeader(token: string, req?: Request): string {
-  const attrs = shouldUseSecureCookie(req)
-    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
-    : 'HttpOnly; SameSite=Lax';
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; ${attrs}`;
-}
-
-function isCrossSiteRequest(req?: Request): boolean {
-  const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '';
-  if (!origin) return false;
-  try {
-    return new URL(origin).origin !== getRequestOrigin(req);
-  } catch {
-    return false;
-  }
-}
-
-function getOAuthStateCookieAttrs(req?: Request): string {
-  if (!shouldUseSecureCookie(req)) return 'HttpOnly; SameSite=Lax';
-  return isCrossSiteRequest(req)
-    ? 'HttpOnly; Secure; SameSite=None'
-    : 'HttpOnly; Secure; SameSite=Lax';
-}
-
-export function buildOAuthStateCookieHeader(nonce: string, req?: Request): string {
-  return `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; ${getOAuthStateCookieAttrs(req)}`;
-}
-
-export function buildClearOAuthStateCookieHeader(req?: Request): string {
-  return `${OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; ${getOAuthStateCookieAttrs(req)}`;
-}
-
-export function setSessionCookie(res: Response, token: string, req?: Request): void {
-  res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
-}
-
-export function clearSessionCookie(res: Response, req?: Request): void {
-  const attrs = shouldUseSecureCookie(req)
-    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
-    : 'HttpOnly; SameSite=Lax';
-  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${attrs}`);
+export function clearSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None`
+  );
 }
 
 function extractToken(req: Request): { token: string | null; viaCookie: boolean } {

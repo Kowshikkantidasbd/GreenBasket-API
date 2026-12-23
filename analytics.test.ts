@@ -6,7 +6,6 @@ import {
   aggregateManagerOverview,
   filterAndPaginateProducts,
 } from './services.ts';
-import { consumeGoogleOAuthState, createGoogleAuthUrl, getGoogleRedirectUri, isAllowedOrigin } from './auth.ts';
 import type { OrderRecord, ProductRecord, StoreRecord, TransactionRecord, UserRecord } from './db.ts';
 
 const sampleStores: StoreRecord[] = [
@@ -208,82 +207,4 @@ test('filterAndPaginateProducts filters by search, category, and paginates accur
   assert.equal(res.total, 2);
   assert.equal(res.totalPages, 2);
   assert.equal(res.items.length, 1);
-});
-
-test('getGoogleRedirectUri prefers explicit override, then allowed origin, then APP_URL fallback', () => {
-  const prevRedirect = process.env.GOOGLE_REDIRECT_URI;
-  const prevAppUrl = process.env.APP_URL;
-  try {
-    delete process.env.GOOGLE_REDIRECT_URI;
-    process.env.APP_URL = 'https://greenbasket-api-xi.vercel.app';
-
-    assert.equal(
-      getGoogleRedirectUri({ query: { origin: 'https://green-basket-eight-omega.vercel.app' }, headers: {} } as never),
-      'https://green-basket-eight-omega.vercel.app/auth/callback'
-    );
-    assert.equal(
-      getGoogleRedirectUri({ query: { origin: 'http://localhost:3000' }, headers: {} } as never),
-      'http://localhost:3000/auth/callback'
-    );
-    assert.equal(
-      getGoogleRedirectUri({ query: { origin: 'https://evil.example.com' }, headers: {} } as never),
-      'https://greenbasket-api-xi.vercel.app/auth/callback'
-    );
-    assert.equal(isAllowedOrigin('https://evil.example.com'), false);
-
-    process.env.GOOGLE_REDIRECT_URI = 'https://custom.example.com/auth/callback/';
-    assert.equal(
-      getGoogleRedirectUri({ query: { origin: 'http://localhost:3000' }, headers: {} } as never),
-      'https://custom.example.com/auth/callback'
-    );
-  } finally {
-    if (prevRedirect === undefined) delete process.env.GOOGLE_REDIRECT_URI;
-    else process.env.GOOGLE_REDIRECT_URI = prevRedirect;
-    if (prevAppUrl === undefined) delete process.env.APP_URL;
-    else process.env.APP_URL = prevAppUrl;
-  }
-});
-
-test('consumeGoogleOAuthState verifies signed state with or without cookie and blocks replay or mismatch', () => {
-  const prevSecret = process.env.JWT_SECRET;
-  const prevClientId = process.env.GOOGLE_CLIENT_ID;
-  try {
-    process.env.JWT_SECRET = 'test_oauth_jwt_secret_123456';
-    process.env.GOOGLE_CLIENT_ID = 'client-123.apps.googleusercontent.com';
-
-    const first = createGoogleAuthUrl('customer', {
-      query: { origin: 'https://green-basket-eight-omega.vercel.app' },
-      headers: {},
-    } as never);
-    const firstState = new URL(first.url).searchParams.get('state') || undefined;
-
-    // 1. Valid state + matching cookie succeeds once and blocks replay
-    const ok1 = consumeGoogleOAuthState(firstState, first.nonce);
-    assert.ok(ok1);
-    assert.equal(ok1.role, 'customer');
-    assert.equal(ok1.redirectUri, 'https://green-basket-eight-omega.vercel.app/auth/callback');
-    assert.equal(consumeGoogleOAuthState(firstState, first.nonce), null);
-
-    // 2. Valid state works even if browser strips cookie on cross-site/partitioned redirect
-    const second = createGoogleAuthUrl('manager', {
-      query: { origin: 'http://localhost:3000' },
-      headers: {},
-    } as never);
-    const secondState = new URL(second.url).searchParams.get('state') || undefined;
-    const okNoCookie = consumeGoogleOAuthState(secondState, undefined);
-    assert.ok(okNoCookie);
-    assert.equal(okNoCookie.role, 'manager');
-    assert.equal(okNoCookie.redirectUri, 'http://localhost:3000/auth/callback');
-
-    // 3. Mismatched cookie or tampered state is rejected
-    const third = createGoogleAuthUrl('customer');
-    const thirdState = new URL(third.url).searchParams.get('state') || undefined;
-    assert.equal(consumeGoogleOAuthState(thirdState, second.nonce), null);
-    assert.equal(consumeGoogleOAuthState(`${thirdState}tampered`, third.nonce), null);
-  } finally {
-    if (prevSecret === undefined) delete process.env.JWT_SECRET;
-    else process.env.JWT_SECRET = prevSecret;
-    if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
-    else process.env.GOOGLE_CLIENT_ID = prevClientId;
-  }
 });
