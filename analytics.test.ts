@@ -6,6 +6,7 @@ import {
   aggregateManagerOverview,
   filterAndPaginateProducts,
 } from './services.ts';
+import { getGoogleRedirectUri, isAllowedOrigin } from './auth.ts';
 import type { OrderRecord, ProductRecord, StoreRecord, TransactionRecord, UserRecord } from './db.ts';
 
 const sampleStores: StoreRecord[] = [
@@ -207,4 +208,38 @@ test('filterAndPaginateProducts filters by search, category, and paginates accur
   assert.equal(res.total, 2);
   assert.equal(res.totalPages, 2);
   assert.equal(res.items.length, 1);
+});
+
+test('getGoogleRedirectUri prefers explicit override, then allowed origin, then APP_URL fallback', () => {
+  const prevRedirect = process.env.GOOGLE_REDIRECT_URI;
+  const prevAppUrl = process.env.APP_URL;
+  try {
+    delete process.env.GOOGLE_REDIRECT_URI;
+    process.env.APP_URL = 'https://greenbasket-api-xi.vercel.app';
+
+    assert.equal(
+      getGoogleRedirectUri({ query: { origin: 'https://green-basket-eight-omega.vercel.app' }, headers: {} } as never),
+      'https://green-basket-eight-omega.vercel.app/auth/callback'
+    );
+    assert.equal(
+      getGoogleRedirectUri({ query: { origin: 'http://localhost:3000' }, headers: {} } as never),
+      'http://localhost:3000/auth/callback'
+    );
+    assert.equal(
+      getGoogleRedirectUri({ query: { origin: 'https://evil.example.com' }, headers: {} } as never),
+      'https://greenbasket-api-xi.vercel.app/auth/callback'
+    );
+    assert.equal(isAllowedOrigin('https://evil.example.com'), false);
+
+    process.env.GOOGLE_REDIRECT_URI = 'https://custom.example.com/auth/callback/';
+    assert.equal(
+      getGoogleRedirectUri({ query: { origin: 'http://localhost:3000' }, headers: {} } as never),
+      'https://custom.example.com/auth/callback'
+    );
+  } finally {
+    if (prevRedirect === undefined) delete process.env.GOOGLE_REDIRECT_URI;
+    else process.env.GOOGLE_REDIRECT_URI = prevRedirect;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+  }
 });

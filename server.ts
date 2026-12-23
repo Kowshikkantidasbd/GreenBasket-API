@@ -327,11 +327,17 @@ export async function createApp(): Promise<express.Express> {
 
       const publicUser = toPublicUser(user);
       const token = signAuthToken(publicUser);
+      let callbackOrigin = clientUrl;
+      try {
+        callbackOrigin = new URL(pending.redirectUri).origin || clientUrl;
+      } catch {
+        // Keep clientUrl fallback
+      }
       res.setHeader('Set-Cookie', [
         clearStateCookieHeader,
         buildSessionCookieHeader(token, req),
       ]);
-      res.type('html').send(renderOAuthCallbackHtml(true, undefined, clientUrl));
+      res.type('html').send(renderOAuthCallbackHtml(true, undefined, callbackOrigin, token));
     } catch (err) {
       console.error('Google OAuth callback error:', err);
       res.status(500).type('html').send(

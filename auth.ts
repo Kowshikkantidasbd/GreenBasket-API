@@ -56,8 +56,28 @@ export function getAllowedOrigins(): string[] {
   return Array.from(origins);
 }
 
-export function createCorsMiddleware() {
+export function isAllowedOrigin(origin: string): boolean {
   const allowed = getAllowedOrigins();
+  if (allowed.includes(origin)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    // Allow AI Studio & Vercel HTTPS preview/production subdomains
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname.endsWith('.run.app') ||
+        (process.env.ALLOW_VERCEL_ORIGINS !== 'false' && parsed.hostname.endsWith('.vercel.app')))
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function createCorsMiddleware() {
   return cors({
     origin(requestOrigin, callback) {
       // Allow same-origin / server-to-server requests with no Origin header
@@ -65,23 +85,9 @@ export function createCorsMiddleware() {
         callback(null, true);
         return;
       }
-      if (allowed.includes(requestOrigin)) {
+      if (isAllowedOrigin(requestOrigin)) {
         callback(null, true);
         return;
-      }
-      try {
-        const parsed = new URL(requestOrigin);
-        // Allow AI Studio & Vercel HTTPS preview/production subdomains
-        if (
-          parsed.protocol === 'https:' &&
-          (parsed.hostname.endsWith('.run.app') ||
-            (process.env.ALLOW_VERCEL_ORIGINS !== 'false' && parsed.hostname.endsWith('.vercel.app')))
-        ) {
-          callback(null, true);
-          return;
-        }
-      } catch {
-        // Fall through to reject
       }
       callback(new Error('Origin not allowed by CORS policy'));
     },
@@ -182,6 +188,28 @@ export function getRequestOrigin(req?: Request): string {
 }
 
 export function getGoogleRedirectUri(req?: Request): string {
+  const explicit = process.env.GOOGLE_REDIRECT_URI?.trim();
+  if (explicit && explicit !== 'MY_APP_URL') {
+    return explicit.replace(/\/+$/, '');
+  }
+
+  const candidateOrigin =
+    (typeof req?.query?.origin === 'string' ? req.query.origin.trim() : '') ||
+    (typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '');
+  if (candidateOrigin) {
+    try {
+      const parsed = new URL(candidateOrigin);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        isAllowedOrigin(parsed.origin)
+      ) {
+        return `${parsed.origin}/auth/callback`;
+      }
+    } catch {
+      // Fall through to configured base URL
+    }
+  }
+
   const configured =
     process.env.APP_URL?.trim() ||
     process.env.BETTER_AUTH_URL?.trim() ||
@@ -370,10 +398,11 @@ export async function exchangeGoogleCodeForProfile(params: {
 export function renderOAuthCallbackHtml(
   success: boolean,
   errorMessage?: string,
-  targetOrigin?: string
+  targetOrigin?: string,
+  token?: string
 ): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? { type: 'OAUTH_AUTH_SUCCESS', ...(token ? { token } : {}) }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Google sign-in failed.' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   let safeTargetOrigin = '';
