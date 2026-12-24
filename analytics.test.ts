@@ -6,7 +6,15 @@ import {
   aggregateManagerOverview,
   filterAndPaginateProducts,
 } from './services.js';
-import type { OrderRecord, ProductRecord, StoreRecord, TransactionRecord, UserRecord } from './db.js';
+import {
+  extractDbNameFromMongoCaseError,
+  resolveExistingDbNameCase,
+  type OrderRecord,
+  type ProductRecord,
+  type StoreRecord,
+  type TransactionRecord,
+  type UserRecord,
+} from './db.js';
 
 const sampleStores: StoreRecord[] = [
   {
@@ -208,3 +216,16 @@ test('filterAndPaginateProducts filters by search, category, and paginates accur
   assert.equal(res.totalPages, 2);
   assert.equal(res.items.length, 1);
 });
+
+test('resolveExistingDbNameCase matches existing MongoDB database casing', () => {
+  assert.equal(resolveExistingDbNameCase('GreenBasket', ['admin', 'local', 'greenbasket']), 'greenbasket');
+  assert.equal(resolveExistingDbNameCase('greenbasket', ['admin', 'GreenBasket']), 'GreenBasket');
+  assert.equal(resolveExistingDbNameCase('greenbasket', ['admin', 'otherdb']), 'greenbasket');
+});
+
+test('extractDbNameFromMongoCaseError parses existing DB name from Atlas error message', () => {
+  const err = new Error('db already exists with different case already have: [greenbasket] trying to create [GreenBasket]');
+  assert.equal(extractDbNameFromMongoCaseError(err), 'greenbasket');
+  assert.equal(extractDbNameFromMongoCaseError(new Error('unrelated error')), null);
+});
+
