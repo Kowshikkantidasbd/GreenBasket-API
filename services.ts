@@ -1,9 +1,9 @@
 /**
- * GreenBasket Backend Services (Payments, ImgBB Uploads, Gemini AI & Analytics)
+ * GreenBasket Backend Services (Payments, ImgBB Uploads, Groq/Grok AI & Analytics)
  *
  * Consolidated helper module for:
  * 1. Callback URLs, ImgBB image uploads (`IMGBB_API_KEY`), and Stripe Checkout (`STRIPE_SECRET_KEY`).
- * 2. Gemini AI Grocery Shopping Assistant (`GEMINI_API_KEY`).
+ * 2. Groq / Grok (xAI) AI Grocery Shopping Assistant (`GROQ_API_KEY`, `GROK_API_KEY`, or `XAI_API_KEY`).
  * 3. Pure KPI, chart-series, and catalog filter/pagination helpers.
  *
  * No secret keys are ever returned to the browser.
@@ -11,7 +11,6 @@
 
 import type { Request } from 'express';
 import Stripe from 'stripe';
-import { GoogleGenAI } from '@google/genai';
 import type {
   CouponRecord,
   OrderRecord,
@@ -215,26 +214,70 @@ export async function verifyStripeCheckoutSession(sessionId: string): Promise<{
 }
 
 // ---------------------------------------------------------------------------
-// 2. Gemini AI Grocery Shopping Assistant
+// 2. Groq / Grok (xAI) AI Grocery Shopping Assistant
 // ---------------------------------------------------------------------------
 
-let cachedAiKey = '';
-let cachedAiClient: GoogleGenAI | null = null;
+interface AiProviderConfig {
+  provider: 'groq' | 'grok';
+  label: string;
+  apiKey: string;
+  endpoint: string;
+  model: string;
+}
 
-function getAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
+function cleanEnvSecret(raw: string | undefined): string {
+  let cleaned = raw?.trim() || '';
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
   }
-  if (cachedAiClient && cachedAiKey === apiKey) {
-    return cachedAiClient;
+  return cleaned;
+}
+
+function getAiProviderConfig(): AiProviderConfig | null {
+  const groqKey = cleanEnvSecret(process.env.GROQ_API_KEY);
+  const grokKey = cleanEnvSecret(process.env.GROK_API_KEY);
+  const xaiKey = cleanEnvSecret(process.env.XAI_API_KEY);
+
+  const validGroq = groqKey && !/^MY_.*KEY$/i.test(groqKey) ? groqKey : '';
+  const validGrok = grokKey && !/^MY_.*KEY$/i.test(grokKey) ? grokKey : '';
+  const validXai = xaiKey && !/^MY_.*KEY$/i.test(xaiKey) ? xaiKey : '';
+
+  const apiKey = validGroq || validGrok || validXai;
+  if (!apiKey) return null;
+
+  const isXai =
+    apiKey.startsWith('xai-') ||
+    (!apiKey.startsWith('gsk_') && !validGroq && Boolean(validGrok || validXai));
+
+  if (isXai) {
+    const baseUrl = (cleanEnvSecret(process.env.GROK_BASE_URL || process.env.XAI_BASE_URL) || 'https://api.x.ai/v1').replace(/\/+$/, '');
+    const model =
+      cleanEnvSecret(process.env.GROK_MODEL || process.env.XAI_MODEL) || 'grok-4.7';
+    return {
+      provider: 'grok',
+      label: 'Grok AI',
+      apiKey,
+      endpoint: `${baseUrl}/chat/completions`,
+      model,
+    };
   }
-  cachedAiKey = apiKey;
-  cachedAiClient = new GoogleGenAI({
+
+  const baseUrl = (cleanEnvSecret(process.env.GROQ_BASE_URL) || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+  const model = cleanEnvSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
+  return {
+    provider: 'groq',
+    label: 'Groq AI',
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-  return cachedAiClient;
+    endpoint: `${baseUrl}/chat/completions`,
+    model,
+  };
+}
+
+export function isAiAssistantConfigured(): boolean {
+  return Boolean(getAiProviderConfig());
 }
 
 export interface AssistantTurn {
@@ -288,7 +331,6 @@ export interface GroceryAssistantResult {
   appliedTip?: string;
 }
 
-const FAST_ASSISTANT_MODEL = 'gemini-3.5-flash-lite';
 const FREE_DELIVERY_THRESHOLD = 45;
 const FAST_CACHE_TTL_MS = 1_800_000;
 const MAX_CACHE_ENTRIES = 400;
@@ -673,37 +715,104 @@ function buildInstantFollowUps(params: {
 }
 
 /**
- * Streams Gemini response directly with 2.5s tail-latency hedging so slow backend
- * shards never stall the user, while fast shards stream the very first token immediately.
+ * Streams a Groq or Grok (xAI) OpenAI-compatible SSE response chunk by chunk.
  */
-async function runSingleGeminiStream(
-  ai: GoogleGenAI,
+async function runSingleAiStream(
+  provider: AiProviderConfig,
   prompt: string,
   systemInstruction: string,
   signal: AbortSignal,
   onDelta: (chunk: string) => void
 ): Promise<string> {
-  const stream = await ai.interactions.create({
-    model: FAST_ASSISTANT_MODEL,
-    input: prompt,
-    system_instruction: systemInstruction,
-    generation_config: { thinking_level: 'minimal', max_output_tokens: 180 },
-    stream: true,
-    store: false,
+  const response = await fetch(provider.endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${provider.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: provider.model,
+      stream: true,
+      temperature: 0.35,
+      max_tokens: 240,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: prompt },
+      ],
+    }),
+    signal,
   });
 
-  let text = '';
-  for await (const event of stream) {
-    if (signal.aborted) break;
-    if (
-      event.event_type === 'step.delta' &&
-      event.delta.type === 'text' &&
-      event.delta.text
-    ) {
-      text += event.delta.text;
-      onDelta(event.delta.text);
+  if (!response.ok) {
+    const rawBody = await response.text().catch(() => '');
+    let message = '';
+    if (rawBody) {
+      try {
+        const parsed = JSON.parse(rawBody) as {
+          error?: { message?: string } | string;
+          message?: string;
+        };
+        if (typeof parsed.error === 'string') {
+          message = parsed.error;
+        } else if (parsed.error?.message) {
+          message = parsed.error.message;
+        } else if (parsed.message) {
+          message = parsed.message;
+        }
+      } catch {
+        message = rawBody.slice(0, 200);
+      }
     }
+    const err = new Error(
+      message || `${provider.label} request failed (HTTP ${response.status}).`
+    ) as Error & { statusCode?: number; nonRetryable?: boolean };
+    err.statusCode = response.status === 401 || response.status === 403 ? 502 : response.status;
+    err.nonRetryable = response.status >= 400 && response.status < 500 && response.status !== 408;
+    throw err;
   }
+
+  if (!response.body) {
+    throw new Error(`${provider.label} did not return a readable stream.`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+
+  try {
+    while (true) {
+      if (signal.aborted) break;
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(data) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+          };
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta.length > 0) {
+            text += delta;
+            onDelta(delta);
+          }
+        } catch {
+          // Skip malformed partial SSE frames
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
   return text.trim();
 }
 
@@ -719,10 +828,10 @@ export async function streamGroceryAssistant(params: {
   signal?: AbortSignal;
   onTextDelta: (chunk: string) => void;
 }): Promise<GroceryAssistantResult> {
-  const ai = getAiClient();
-  if (!ai) {
+  const provider = getAiProviderConfig();
+  if (!provider) {
     const err = new Error(
-      'GEMINI_API_KEY is not configured. Please add your Gemini API key in Settings > Secrets.'
+      'GROQ_API_KEY or GROK_API_KEY is not configured. Please add your Groq (gsk_...) or Grok/xAI (xai-...) API key in Settings > Secrets.'
     ) as Error & { statusCode?: number };
     err.statusCode = 503;
     throw err;
@@ -801,7 +910,7 @@ export async function streamGroceryAssistant(params: {
       const ctrl = new AbortController();
       controllers[idx] = ctrl;
 
-      runSingleGeminiStream(ai, prompt, systemInstruction, ctrl.signal, (chunk) => {
+      runSingleAiStream(provider, prompt, systemInstruction, ctrl.signal, (chunk) => {
         if (settled || params.signal?.aborted) return;
         if (winner === null) {
           winner = idx;
@@ -830,7 +939,7 @@ export async function streamGroceryAssistant(params: {
             }
             settled = true;
             cleanup();
-            reject(new Error('Empty response received from Gemini AI.'));
+            reject(new Error(`Empty response received from ${provider.label}.`));
             return;
           }
           settled = true;
@@ -840,7 +949,8 @@ export async function streamGroceryAssistant(params: {
         })
         .catch((err) => {
           if (settled || params.signal?.aborted) return;
-          if (winner === idx && emittedAny) {
+          const nonRetryable = Boolean((err as { nonRetryable?: boolean })?.nonRetryable);
+          if (nonRetryable || (winner === idx && emittedAny)) {
             settled = true;
             cleanup();
             reject(err);
@@ -915,7 +1025,7 @@ export function prewarmAssistantCache(params: {
   coupons?: CouponRecord[];
   reviews?: ReviewRecord[];
 }): void {
-  if (!getAiClient()) return;
+  if (!getAiProviderConfig()) return;
   void Promise.allSettled(
     PREWARM_PROMPTS.map((message) =>
       streamGroceryAssistant({
@@ -931,7 +1041,7 @@ export function prewarmAssistantCache(params: {
   );
 }
 
-/** Non-streaming helper sharing the same fast gemini-3.5-flash-lite backend. */
+/** Non-streaming helper sharing the same fast Groq / Grok (xAI) backend. */
 export async function runGroceryAssistant(params: {
   message: string;
   history: AssistantTurn[];

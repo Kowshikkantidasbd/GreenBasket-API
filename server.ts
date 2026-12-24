@@ -9,7 +9,7 @@
  * - Cart, Wishlist, Coupons: /api/cart, /api/wishlist, /api/coupons/validate
  * - Orders & Stripe:         /api/orders, /api/payments/*
  * - Role Dashboards:         /api/customer/*, /api/manager/*, /api/admin/*
- * - Gemini AI Assistant:     POST /api/ai/assistant, POST /api/ai/assistant/stream
+ * - Groq / Grok AI Assistant: POST /api/ai/assistant, POST /api/ai/assistant/stream
  */
 
 import crypto from 'node:crypto';
@@ -2111,7 +2111,7 @@ export async function createApp(): Promise<express.Express> {
   });
 
   // -------------------------------------------------------------------------
-  // Gemini AI Grocery Assistant
+  // Groq / Grok (xAI) AI Grocery Assistant
   // -------------------------------------------------------------------------
 
   const parseAssistantPayload = (req: AuthenticatedRequest) => {
