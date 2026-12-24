@@ -41,19 +41,25 @@ import {
   type AuthenticatedRequest,
 } from './auth.js';
 import {
+  addNotificationForUser,
   aggregateAdminOverviewMongo,
   aggregateManagerOverviewMongo,
+  clearNotificationsForUser,
   findUserByEmailFromMongo,
   generateId,
   getCatalogRevision,
   getDb,
   getMongoDiagnostics,
+  getNotificationsForUser,
   getStorageEngine,
   initDb,
+  markAllNotificationsRead,
+  markNotificationRead,
   saveDb,
   saveDbAndSync,
   toPublicUser,
   type CartItem,
+  type NotificationVariant,
   type OrderRecord,
   type OrderStatus,
   type PaymentMethod,
@@ -1412,6 +1418,78 @@ export async function createApp(): Promise<express.Express> {
     res.json({ saved, productIds: ids });
   });
 
+  // Notifications API proxy (scoped per signed-in user)
+  app.get('/api/notifications', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const notifications = await getNotificationsForUser(req.user!._id);
+      res.json({ notifications });
+    } catch {
+      res.status(500).json({ message: 'Unable to load notifications.' });
+    }
+  });
+
+  app.post('/api/notifications', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      if (!rawMessage) {
+        res.status(400).json({ message: 'Notification message is required.' });
+        return;
+      }
+      const rawVariant = req.body?.variant;
+      const variant: NotificationVariant =
+        rawVariant === 'success' || rawVariant === 'error' || rawVariant === 'info'
+          ? rawVariant
+          : 'info';
+      const rawId = typeof req.body?.id === 'string' ? req.body.id.trim().slice(0, 120) : undefined;
+      const rawCreatedAt =
+        typeof req.body?.createdAt === 'string' && !Number.isNaN(Date.parse(req.body.createdAt))
+          ? req.body.createdAt
+          : undefined;
+
+      const notification = await addNotificationForUser(req.user!._id, {
+        id: rawId,
+        message: rawMessage.slice(0, 300),
+        variant,
+        createdAt: rawCreatedAt,
+      });
+      res.status(201).json({ notification });
+    } catch {
+      res.status(500).json({ message: 'Unable to save notification.' });
+    }
+  });
+
+  app.patch('/api/notifications/:id/read', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const notifId = String(req.params.id || '').trim().slice(0, 120);
+      if (!notifId) {
+        res.status(400).json({ message: 'Notification ID is required.' });
+        return;
+      }
+      await markNotificationRead(req.user!._id, notifId);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ message: 'Unable to update notification.' });
+    }
+  });
+
+  app.post('/api/notifications/read-all', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await markAllNotificationsRead(req.user!._id);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ message: 'Unable to mark notifications as read.' });
+    }
+  });
+
+  app.delete('/api/notifications', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await clearNotificationsForUser(req.user!._id);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ message: 'Unable to clear notifications.' });
+    }
+  });
+
   // Validate coupon code
   app.post('/api/coupons/validate', requireAuth, (req, res) => {
     const db = getDb();
@@ -2331,7 +2409,7 @@ export async function createApp(): Promise<express.Express> {
         userContext,
       });
       const suggestedProducts = db.products.filter((p) =>
-        result.suggestedProductIds.slice(0, 1).includes(p._id)
+        result.suggestedProductIds.slice(0, 3).includes(p._id)
       );
       res.json({
         reply: result.reply,
@@ -2396,7 +2474,7 @@ export async function createApp(): Promise<express.Express> {
 
       if (!closedByClient) {
         const suggestedProducts = db.products.filter((p) =>
-          result.suggestedProductIds.slice(0, 1).includes(p._id)
+          result.suggestedProductIds.slice(0, 3).includes(p._id)
         );
         writeEvent('meta', {
           suggestedProducts,
