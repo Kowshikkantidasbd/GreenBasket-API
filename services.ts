@@ -290,9 +290,9 @@ export interface GroceryAssistantResult {
 
 const FAST_ASSISTANT_MODEL = 'gemini-3.5-flash-lite';
 const FREE_DELIVERY_THRESHOLD = 45;
-const FAST_CACHE_TTL_MS = 600_000;
-const MAX_CACHE_ENTRIES = 200;
-const HEDGE_DELAY_MS = 2500;
+const FAST_CACHE_TTL_MS = 1_800_000;
+const MAX_CACHE_ENTRIES = 400;
+const HEDGE_DELAY_MS = 950;
 const assistantFastCache = new Map<string, { ts: number; result: GroceryAssistantResult }>();
 
 const PERSONAL_QUERY_RE =
@@ -575,8 +575,8 @@ function buildAssistantContext(params: {
   lines.push(selectRelevantCatalogLines(params.products, lowerMsg, needsDeepDetails, isOrderOrStatsOnly));
 
   const recentContext = params.history
-    .slice(-3)
-    .map((h) => `${h.role === 'user' ? 'U' : 'A'}:${h.text.slice(0, 120)}`)
+    .slice(-2)
+    .map((h) => `${h.role === 'user' ? 'U' : 'A'}:${h.text.slice(0, 110)}`)
     .join('\n');
 
   const prompt = recentContext
@@ -687,7 +687,7 @@ async function runSingleGeminiStream(
     model: FAST_ASSISTANT_MODEL,
     input: prompt,
     system_instruction: systemInstruction,
-    generation_config: { thinking_level: 'minimal', max_output_tokens: 240 },
+    generation_config: { thinking_level: 'minimal', max_output_tokens: 180 },
     stream: true,
     store: false,
   });
@@ -902,6 +902,10 @@ const PREWARM_PROMPTS = [
   'Active coupons right now?',
   'Fastest delivery store?',
   'Free delivery fee info?',
+  'Plan a $35 breakfast basket',
+  'Top deals today?',
+  'Suggest a healthy dinner under $25',
+  'Best budget basket for $45?',
 ];
 
 /** Quietly warms the TLS socket and common starter-chip cache entries after boot. */
