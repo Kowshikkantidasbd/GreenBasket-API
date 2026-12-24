@@ -6,6 +6,7 @@
  * `saveDb()` call queues a safe background sync to MongoDB.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -213,24 +214,69 @@ interface CartDoc {
 }
 
 function cleanMongoEnv(raw: string | undefined): string {
-  const trimmed = raw?.trim() || '';
+  let cleaned = raw?.trim() || '';
   if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
   ) {
-    return trimmed.slice(1, -1).trim();
+    cleaned = cleaned.slice(1, -1).trim();
   }
-  return trimmed;
+  return cleaned;
 }
+
+function getCleanMongoUri(): string {
+  let uri = cleanMongoEnv(process.env.MONGODB_URI);
+  if (/^MONGODB_URI\s*=/i.test(uri)) {
+    uri = cleanMongoEnv(uri.replace(/^MONGODB_URI\s*=/i, ''));
+  }
+  return uri;
+}
+
+function fingerprintUri(uri: string): string {
+  return uri ? crypto.createHash('sha256').update(uri).digest('hex').slice(0, 16) : '';
+}
+
+const TRANSIENT_RETRY_COOLDOWN_MS = 30_000;
+const AUTH_RETRY_COOLDOWN_MS = 5 * 60_000;
 
 let mongoLastStatus: 'not-configured' | 'connected' | 'connection-failed' = 'not-configured';
 let mongoLastReason: string | undefined;
 let mongoLastRetryAt = 0;
+let mongoLastUriFingerprint = '';
+let mongoLastLoggedReason: string | undefined;
+let mongoConnectInFlight: Promise<boolean> | null = null;
+
+export function resolveExistingDbNameCase(
+  requestedDbName: string,
+  existingDbNames: string[]
+): string {
+  const cleanRequested = requestedDbName.trim() || 'greenbasket';
+  const targetLower = cleanRequested.toLowerCase();
+  const exactMatch = existingDbNames.find((name) => name === cleanRequested);
+  if (exactMatch) return exactMatch;
+  const caseMatch = existingDbNames.find((name) => name.toLowerCase() === targetLower);
+  return caseMatch || cleanRequested;
+}
+
+export function extractDbNameFromMongoCaseError(err: unknown): string | null {
+  const msg = String((err as { message?: string })?.message || '');
+  const match = msg.match(/already have:\s*\[([^\]]+)\]/i);
+  return match?.[1]?.trim() || null;
+}
 
 function classifyMongoError(err: unknown): string {
   const e = err as { name?: string; code?: number | string; message?: string };
   const msg = String(e?.message || '').toLowerCase();
-  if (e?.code === 8000 || e?.code === 18 || msg.includes('auth') || msg.includes('bad auth')) {
+  if (e?.code === 13297 || msg.includes('already exists with different case')) {
+    return 'db-case-mismatch';
+  }
+  if (
+    e?.code === 8000 ||
+    e?.code === 18 ||
+    msg.includes('bad auth') ||
+    msg.includes('authentication failed') ||
+    msg.includes('scram')
+  ) {
     return 'auth-failed';
   }
   if (msg.includes('querysrv') || msg.includes('enotfound') || msg.includes('erefused')) {
@@ -249,8 +295,37 @@ function classifyMongoError(err: unknown): string {
   return 'connection-error';
 }
 
+async function resolveMongoDbName(mongoClient: MongoClient, requestedDbName: string): Promise<string> {
+  const cleanRequested = requestedDbName.trim() || 'greenbasket';
+  try {
+    const { databases } = await mongoClient.db('admin').admin().listDatabases({ nameOnly: true });
+    const names = (databases || []).map((d) => d.name).filter(Boolean);
+    const resolved = resolveExistingDbNameCase(cleanRequested, names);
+    if (resolved !== cleanRequested) {
+      console.log(`GreenBasket matched existing MongoDB database casing: "${resolved}" (instead of "${cleanRequested}").`);
+    }
+    return resolved;
+  } catch {
+    // Restricted Atlas user without listDatabases privilege — runtime retry handles case mismatch
+    return cleanRequested;
+  }
+}
+
+async function switchToExistingMongoDbIfCaseMismatch(err: unknown): Promise<boolean> {
+  if (!client) return false;
+  const existingName = extractDbNameFromMongoCaseError(err);
+  if (!existingName) return false;
+  if (mongoDb && mongoDb.databaseName === existingName) return false;
+  console.log(`GreenBasket switched MongoDB database to existing casing: "${existingName}".`);
+  mongoDb = client.db(existingName);
+  activeEngine = 'mongodb';
+  mongoLastStatus = 'connected';
+  mongoLastReason = undefined;
+  return true;
+}
+
 export function isMongoConfigured(): boolean {
-  const uri = cleanMongoEnv(process.env.MONGODB_URI);
+  const uri = getCleanMongoUri();
   return Boolean(uri && /^mongodb(\+srv)?:\/\//i.test(uri));
 }
 
@@ -269,81 +344,101 @@ export function getMongoDiagnostics(): {
 }
 
 async function ensureMongoIndexes(db: Db): Promise<void> {
-  await Promise.allSettled([
-    db.collection('users').createIndex({ email: 1 }, { unique: true, name: 'idx_users_email_unique' }),
-    db.collection('orders').createIndex({ orderNumber: 1 }, { unique: true, name: 'idx_orders_number_unique' }),
-    db.collection('orders').createIndex({ customerId: 1, createdAt: -1 }, { name: 'idx_orders_customer_date' }),
-    db.collection('orders').createIndex({ storeId: 1, createdAt: -1 }, { name: 'idx_orders_store_date' }),
-    db.collection('products').createIndex({ sku: 1 }, { unique: true, sparse: true, name: 'idx_products_sku_unique' }),
-    db.collection('products').createIndex({ storeId: 1 }, { name: 'idx_products_store' }),
-    db.collection('products').createIndex({ category: 1 }, { name: 'idx_products_category' }),
-    db.collection('coupons').createIndex({ code: 1 }, { unique: true, name: 'idx_coupons_code_unique' }),
-    db.collection('reviews').createIndex({ productId: 1, createdAt: -1 }, { name: 'idx_reviews_product_date' }),
-    db.collection('wishlists').createIndex({ userId: 1, productId: 1 }, { unique: true, name: 'idx_wishlists_user_product_unique' }),
-    db.collection('transactions').createIndex({ transactionId: 1 }, { unique: true, name: 'idx_txns_id_unique' }),
-    db.collection('transactions').createIndex({ orderId: 1 }, { name: 'idx_txns_order' }),
-  ]);
-}
+  const createAll = (targetDb: Db) =>
+    Promise.allSettled([
+      targetDb.collection('users').createIndex({ email: 1 }, { unique: true, name: 'idx_users_email_unique' }),
+      targetDb.collection('orders').createIndex({ orderNumber: 1 }, { unique: true, name: 'idx_orders_number_unique' }),
+      targetDb.collection('orders').createIndex({ customerId: 1, createdAt: -1 }, { name: 'idx_orders_customer_date' }),
+      targetDb.collection('orders').createIndex({ storeId: 1, createdAt: -1 }, { name: 'idx_orders_store_date' }),
+      targetDb.collection('products').createIndex({ sku: 1 }, { unique: true, sparse: true, name: 'idx_products_sku_unique' }),
+      targetDb.collection('products').createIndex({ storeId: 1 }, { name: 'idx_products_store' }),
+      targetDb.collection('products').createIndex({ category: 1 }, { name: 'idx_products_category' }),
+      targetDb.collection('coupons').createIndex({ code: 1 }, { unique: true, name: 'idx_coupons_code_unique' }),
+      targetDb.collection('reviews').createIndex({ productId: 1, createdAt: -1 }, { name: 'idx_reviews_product_date' }),
+      targetDb.collection('wishlists').createIndex({ userId: 1, productId: 1 }, { unique: true, name: 'idx_wishlists_user_product_unique' }),
+      targetDb.collection('transactions').createIndex({ transactionId: 1 }, { unique: true, name: 'idx_txns_id_unique' }),
+      targetDb.collection('transactions').createIndex({ orderId: 1 }, { name: 'idx_txns_order' }),
+    ]);
 
-async function resolveMongoDbName(mongoClient: MongoClient): Promise<string> {
-  const requested = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
-  try {
-    const { databases } = await mongoClient.db().admin().listDatabases({ nameOnly: true });
-    const exact = databases.find((d) => d.name === requested);
-    if (exact) return exact.name;
-    const caseMatch = databases.find((d) => d.name.toLowerCase() === requested.toLowerCase());
-    if (caseMatch) {
-      if (caseMatch.name !== requested) {
-        console.warn(
-          `MongoDB DB name case mismatch: env requested "${requested}", using existing "${caseMatch.name}".`
-        );
-      }
-      return caseMatch.name;
+  const results = await createAll(db);
+  for (const r of results) {
+    if (r.status === 'rejected' && (await switchToExistingMongoDbIfCaseMismatch(r.reason)) && mongoDb) {
+      await createAll(mongoDb);
+      break;
     }
-  } catch {
-    // Fallback if the database user lacks listDatabases permission
   }
-  return requested.toLowerCase();
 }
 
 export async function ensureMongoConnected(): Promise<boolean> {
   if (mongoDb) return true;
   if (!isMongoConfigured()) {
     mongoLastStatus = 'not-configured';
-    return false;
-  }
-  const now = Date.now();
-  if (mongoLastStatus === 'connection-failed' && now - mongoLastRetryAt < 5000) {
-    return false;
-  }
-  mongoLastRetryAt = now;
-  const uri = cleanMongoEnv(process.env.MONGODB_URI);
-  try {
-    client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: 5000,
-      maxPoolSize: 5,
-      minPoolSize: 1,
-      maxIdleTimeMS: 30000,
-    });
-    await client.connect();
-    const dbName = await resolveMongoDbName(client);
-    mongoDb = client.db(dbName);
-    activeEngine = 'mongodb';
-    mongoLastStatus = 'connected';
     mongoLastReason = undefined;
-    await ensureMongoIndexes(mongoDb);
-    return true;
-  } catch (err) {
-    mongoLastStatus = 'connection-failed';
-    mongoLastReason = classifyMongoError(err);
-    mongoDb = null;
-    if (client) {
-      await client.close().catch(() => {});
-      client = null;
-    }
-    console.warn('MongoDB reconnect warning:', mongoLastReason);
+    mongoLastLoggedReason = undefined;
     return false;
   }
+
+  const uri = getCleanMongoUri();
+  const uriFp = fingerprintUri(uri);
+  const uriChanged = uriFp !== mongoLastUriFingerprint;
+  const now = Date.now();
+  const cooldownMs =
+    mongoLastReason === 'auth-failed' ? AUTH_RETRY_COOLDOWN_MS : TRANSIENT_RETRY_COOLDOWN_MS;
+
+  if (!uriChanged && mongoLastStatus === 'connection-failed' && now - mongoLastRetryAt < cooldownMs) {
+    return false;
+  }
+  if (mongoConnectInFlight) {
+    return mongoConnectInFlight;
+  }
+
+  mongoLastRetryAt = now;
+  mongoLastUriFingerprint = uriFp;
+  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
+
+  mongoConnectInFlight = (async () => {
+    try {
+      client = new MongoClient(uri, {
+        serverSelectionTimeoutMS: 5000,
+        maxPoolSize: 5,
+        minPoolSize: 1,
+        maxIdleTimeMS: 30000,
+      });
+      await client.connect();
+      const resolvedDbName = await resolveMongoDbName(client, dbName);
+      mongoDb = client.db(resolvedDbName);
+      activeEngine = 'mongodb';
+      mongoLastStatus = 'connected';
+      mongoLastReason = undefined;
+      mongoLastLoggedReason = undefined;
+      await ensureMongoIndexes(mongoDb);
+      return true;
+    } catch (err) {
+      const reason = classifyMongoError(err);
+      mongoLastStatus = 'connection-failed';
+      mongoLastReason = reason;
+      mongoDb = null;
+      if (client) {
+        await client.close().catch(() => {});
+        client = null;
+      }
+      if (mongoLastLoggedReason !== reason || uriChanged) {
+        mongoLastLoggedReason = reason;
+        if (reason === 'auth-failed') {
+          console.warn(
+            'MongoDB authentication failed (auth-failed). Verify MONGODB_URI username/password and URL-encode special characters; using local JSON store until credentials are updated.'
+          );
+        } else {
+          console.warn('MongoDB reconnect warning:', reason);
+        }
+      }
+      return false;
+    } finally {
+      mongoConnectInFlight = null;
+    }
+  })();
+
+  return mongoConnectInFlight;
 }
 
 export async function findUserByEmailFromMongo(email: string): Promise<UserRecord | null> {
@@ -385,9 +480,10 @@ export async function connectMongoAndLoad(
     maxIdleTimeMS: 30000,
   });
   await client.connect();
-  const dbName = await resolveMongoDbName(client);
-  mongoDb = client.db(dbName);
+  const resolvedDbName = await resolveMongoDbName(client, dbName);
+  mongoDb = client.db(resolvedDbName);
   mongoLastStatus = 'connected';
+  mongoLastReason = undefined;
   await ensureMongoIndexes(mongoDb);
 
   const productsCol = mongoDb.collection('products');
