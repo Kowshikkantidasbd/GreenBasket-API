@@ -8,6 +8,8 @@ import {
 } from './services.js';
 import {
   extractDbNameFromMongoCaseError,
+  extractMongoDbNameFromUri,
+  normalizeMongoUriCredentials,
   resolveExistingDbNameCase,
   type OrderRecord,
   type ProductRecord,
@@ -227,5 +229,20 @@ test('extractDbNameFromMongoCaseError parses existing DB name from Atlas error m
   const err = new Error('db already exists with different case already have: [greenbasket] trying to create [GreenBasket]');
   assert.equal(extractDbNameFromMongoCaseError(err), 'greenbasket');
   assert.equal(extractDbNameFromMongoCaseError(new Error('unrelated error')), null);
+});
+
+test('normalizeMongoUriCredentials encodes special characters without double-encoding', () => {
+  assert.equal(
+    normalizeMongoUriCredentials('mongodb+srv://user:p@ss#1@cluster.mongodb.net/greenbasket'),
+    'mongodb+srv://user:p%40ss%231@cluster.mongodb.net/greenbasket'
+  );
+  assert.equal(
+    normalizeMongoUriCredentials('mongodb+srv://user:p%40ss@cluster.mongodb.net/greenbasket'),
+    'mongodb+srv://user:p%40ss@cluster.mongodb.net/greenbasket'
+  );
+  assert.equal(
+    extractMongoDbNameFromUri('mongodb+srv://user:pass@cluster.mongodb.net/GreenBasket?retryWrites=true'),
+    'GreenBasket'
+  );
 });
 
