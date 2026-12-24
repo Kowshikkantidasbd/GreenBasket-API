@@ -235,12 +235,103 @@ function cleanMongoEnv(raw: string | undefined): string {
   return cleaned;
 }
 
+function safeEncodeCredentialPart(value: string): string {
+  // Decode existing valid %XX sequences first so already-encoded URIs are never double-encoded,
+  // while leaving any literal bare '%' intact to be encoded safely.
+  const decoded = value.replace(/%[0-9A-Fa-f]{2}/g, (match) => {
+    try {
+      return decodeURIComponent(match);
+    } catch {
+      return match;
+    }
+  });
+  return encodeURIComponent(decoded);
+}
+
+export function normalizeMongoUriCredentials(uri: string): string {
+  const match = uri.match(/^(mongodb(?:\+srv)?:\/\/)(.+)$/i);
+  if (!match) return uri;
+  const [, scheme, rest] = match;
+  // Split at the '@' immediately preceding the MongoDB host list so unencoded
+  // '@', '#', '/', or '?' inside a password do not truncate credentials.
+  const hostMatch = rest.match(
+    /^([\s\S]+)@((?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?(?:,(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?)*(?:[/?#][\s\S]*)?)$/
+  );
+  if (!hostMatch) return uri;
+  const [, authSection, hostAndSuffix] = hostMatch;
+
+  const colonIdx = authSection.indexOf(':');
+  if (colonIdx < 0) {
+    return `${scheme}${safeEncodeCredentialPart(authSection)}@${hostAndSuffix}`;
+  }
+  const rawUser = authSection.slice(0, colonIdx);
+  const rawPass = authSection.slice(colonIdx + 1);
+  return `${scheme}${safeEncodeCredentialPart(rawUser)}:${safeEncodeCredentialPart(rawPass)}@${hostAndSuffix}`;
+}
+
+export function extractMongoDbNameFromUri(uri: string): string | null {
+  const match = uri.match(/^(?:mongodb(?:\+srv)?:\/\/)(?:[\s\S]+@)?[^/?#]+\/([^?#]+)/i);
+  const rawDb = match?.[1]?.trim();
+  if (!rawDb) return null;
+  try {
+    return decodeURIComponent(rawDb).trim() || null;
+  } catch {
+    return rawDb;
+  }
+}
+
+function getEffectiveMongoDbName(uri: string): string {
+  return cleanMongoEnv(process.env.MONGODB_DB_NAME) || extractMongoDbNameFromUri(uri) || 'greenbasket';
+}
+
+function inspectMongoUriIssues(uri: string): string | undefined {
+  const match = uri.match(/^(mongodb(?:\+srv)?:\/\/)(.+)$/i);
+  if (!match) return 'invalid-uri-scheme';
+  const rest = match[2];
+  const hostMatch = rest.match(
+    /^([\s\S]+)@((?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?(?:,(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?)*(?:[/?#][\s\S]*)?)$/
+  );
+  if (!hostMatch) return 'missing-credentials-or-invalid-host';
+  const rawAuth = hostMatch[1];
+  const decodedAuth = (() => {
+    try {
+      return decodeURIComponent(rawAuth);
+    } catch {
+      return rawAuth;
+    }
+  })();
+  if (/<[^>]+>/.test(decodedAuth) || decodedAuth.includes('<') || decodedAuth.includes('>')) {
+    return 'angle-brackets-in-credentials';
+  }
+  if (/\s/.test(decodedAuth)) {
+    return 'whitespace-in-credentials';
+  }
+  const colonIdx = rawAuth.indexOf(':');
+  if (colonIdx < 0 || !rawAuth.slice(colonIdx + 1).trim()) {
+    return 'missing-password';
+  }
+  if (/\s/.test(hostMatch[2])) {
+    return 'whitespace-in-host';
+  }
+  return undefined;
+}
+
+function getMongoErrorCodeHint(err: unknown, uri: string): string | undefined {
+  const issue = inspectMongoUriIssues(uri);
+  if (issue) return issue;
+  const e = err as { code?: number | string; codeName?: string };
+  if (e?.code !== undefined && e?.code !== null) {
+    return `mongo-code-${String(e.code)}${e.codeName ? `-${e.codeName}` : ''}`;
+  }
+  return undefined;
+}
+
 function getCleanMongoUri(): string {
   let uri = cleanMongoEnv(process.env.MONGODB_URI);
   if (/^MONGODB_URI\s*=/i.test(uri)) {
     uri = cleanMongoEnv(uri.replace(/^MONGODB_URI\s*=/i, ''));
   }
-  return uri;
+  return normalizeMongoUriCredentials(uri);
 }
 
 function fingerprintUri(uri: string): string {
@@ -252,6 +343,7 @@ const AUTH_RETRY_COOLDOWN_MS = 5 * 60_000;
 
 let mongoLastStatus: 'not-configured' | 'connected' | 'connection-failed' = 'not-configured';
 let mongoLastReason: string | undefined;
+let mongoLastHint: string | undefined;
 let mongoLastRetryAt = 0;
 let mongoLastUriFingerprint = '';
 let mongoLastLoggedReason: string | undefined;
@@ -344,6 +436,7 @@ export function getMongoDiagnostics(): {
   mongoConfigured: boolean;
   mongoStatus: 'not-configured' | 'connected' | 'connection-failed';
   mongoReason?: string;
+  mongoHint?: string;
 } {
   const configured = isMongoConfigured();
   const status = !configured ? 'not-configured' : mongoDb ? 'connected' : mongoLastStatus;
@@ -351,6 +444,7 @@ export function getMongoDiagnostics(): {
     mongoConfigured: configured,
     mongoStatus: status,
     ...(status === 'connection-failed' && mongoLastReason ? { mongoReason: mongoLastReason } : {}),
+    ...(status === 'connection-failed' && mongoLastHint ? { mongoHint: mongoLastHint } : {}),
   };
 }
 
@@ -405,7 +499,7 @@ export async function ensureMongoConnected(): Promise<boolean> {
 
   mongoLastRetryAt = now;
   mongoLastUriFingerprint = uriFp;
-  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
+  const dbName = getEffectiveMongoDbName(uri);
 
   mongoConnectInFlight = (async () => {
     try {
@@ -421,6 +515,7 @@ export async function ensureMongoConnected(): Promise<boolean> {
       activeEngine = 'mongodb';
       mongoLastStatus = 'connected';
       mongoLastReason = undefined;
+      mongoLastHint = undefined;
       mongoLastLoggedReason = undefined;
       await ensureMongoIndexes(mongoDb);
       return true;
@@ -428,6 +523,7 @@ export async function ensureMongoConnected(): Promise<boolean> {
       const reason = classifyMongoError(err);
       mongoLastStatus = 'connection-failed';
       mongoLastReason = reason;
+      mongoLastHint = getMongoErrorCodeHint(err, uri);
       mongoDb = null;
       if (client) {
         await client.close().catch(() => {});
@@ -507,7 +603,7 @@ export async function connectMongoAndLoad(
     return null;
   }
 
-  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
+  const dbName = getEffectiveMongoDbName(uri);
   client = new MongoClient(uri, {
     serverSelectionTimeoutMS: 5000,
     maxPoolSize: 5,
@@ -519,6 +615,7 @@ export async function connectMongoAndLoad(
   mongoDb = client.db(resolvedDbName);
   mongoLastStatus = 'connected';
   mongoLastReason = undefined;
+  mongoLastHint = undefined;
   await ensureMongoIndexes(mongoDb);
 
   const productsCol = mongoDb.collection('products');
@@ -2048,6 +2145,7 @@ export async function initDb(): Promise<{ engine: 'mongodb' | 'local-json' }> {
       const reason = classifyMongoError(err);
       mongoLastStatus = 'connection-failed';
       mongoLastReason = reason;
+      mongoLastHint = getMongoErrorCodeHint(err, getCleanMongoUri());
       mongoLastLoggedReason = reason;
       mongoLastRetryAt = Date.now();
       if (reason === 'auth-failed') {
