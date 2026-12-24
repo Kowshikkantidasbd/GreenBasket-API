@@ -464,15 +464,39 @@ export async function findUserByEmailFromMongo(email: string): Promise<UserRecor
   }
 }
 
+export async function findUserByIdFromMongo(userId: string): Promise<UserRecord | null> {
+  const cleanId = userId.trim();
+  if (!cleanId) return null;
+  if (!mongoDb && isMongoConfigured()) {
+    await ensureMongoConnected();
+  }
+  if (!mongoDb) return null;
+  try {
+    const found = await mongoDb.collection<UserRecord>('users').findOne({ _id: cleanId } as never);
+    if (found) {
+      const db = getDb();
+      const idx = db.users.findIndex((u) => u._id === found._id);
+      if (idx >= 0) db.users[idx] = found;
+      else db.users.push(found);
+      return found;
+    }
+    return null;
+  } catch (err) {
+    console.warn('MongoDB user lookup by id warning:', (err as Error).message);
+    return null;
+  }
+}
+
 export async function connectMongoAndLoad(
   seedFactory: () => DatabaseSchema
 ): Promise<DatabaseSchema | null> {
-  const uri = cleanMongoEnv(process.env.MONGODB_URI);
+  const uri = getCleanMongoUri();
   if (!uri || !/^mongodb(\+srv)?:\/\//i.test(uri)) {
     mongoLastStatus = 'not-configured';
     return null;
   }
 
+  const dbName = cleanMongoEnv(process.env.MONGODB_DB_NAME) || 'greenbasket';
   client = new MongoClient(uri, {
     serverSelectionTimeoutMS: 5000,
     maxPoolSize: 5,
@@ -550,30 +574,41 @@ async function replaceCollection<T extends { _id: string }>(
 
 export async function syncAllCollectionsToMongo(schema: DatabaseSchema): Promise<void> {
   if (!mongoDb) return;
-  const db = mongoDb;
+  const runSync = async (db: Db) => {
+    const cartDocs: CartDoc[] = Object.entries(schema.carts).map(([userId, items]) => ({
+      _id: userId,
+      items,
+    }));
 
-  const cartDocs: CartDoc[] = Object.entries(schema.carts).map(([userId, items]) => ({
-    _id: userId,
-    items,
-  }));
+    await Promise.all([
+      replaceCollection(db, 'users', schema.users),
+      replaceCollection(db, 'stores', schema.stores),
+      replaceCollection(db, 'products', schema.products),
+      replaceCollection(db, 'carts', cartDocs),
+      replaceCollection(db, 'orders', schema.orders),
+      replaceCollection(db, 'transactions', schema.transactions),
+      replaceCollection(db, 'coupons', schema.coupons),
+      replaceCollection(db, 'reviews', schema.reviews),
+      (async () => {
+        const col = db.collection('wishlists');
+        await col.deleteMany({});
+        if (schema.wishlists.length > 0) {
+          await col.insertMany(schema.wishlists.map((w) => ({ ...w })));
+        }
+      })(),
+    ]);
+  };
 
-  await Promise.all([
-    replaceCollection(db, 'users', schema.users),
-    replaceCollection(db, 'stores', schema.stores),
-    replaceCollection(db, 'products', schema.products),
-    replaceCollection(db, 'carts', cartDocs),
-    replaceCollection(db, 'orders', schema.orders),
-    replaceCollection(db, 'transactions', schema.transactions),
-    replaceCollection(db, 'coupons', schema.coupons),
-    replaceCollection(db, 'reviews', schema.reviews),
-    (async () => {
-      const col = db.collection('wishlists');
-      await col.deleteMany({});
-      if (schema.wishlists.length > 0) {
-        await col.insertMany(schema.wishlists.map((w) => ({ ...w })));
-      }
-    })(),
-  ]);
+  try {
+    await runSync(mongoDb);
+  } catch (err) {
+    if ((await switchToExistingMongoDbIfCaseMismatch(err)) && mongoDb) {
+      await ensureMongoIndexes(mongoDb);
+      await runSync(mongoDb);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function aggregateAdminOverviewMongo(): Promise<{
@@ -725,36 +760,45 @@ export async function upsertAuthRecordsToMongo(targets: {
   store?: StoreRecord;
 }): Promise<void> {
   if (!mongoDb) return;
-  const tasks: Promise<unknown>[] = [];
-  if (targets.store) {
-    tasks.push(
-      mongoDb.collection<StoreRecord>('stores').replaceOne(
-        { _id: targets.store._id } as never,
-        targets.store,
-        { upsert: true }
-      )
-    );
+  const runUpsert = async (db: Db) => {
+    const tasks: Promise<unknown>[] = [];
+    if (targets.store) {
+      tasks.push(
+        db.collection<StoreRecord>('stores').replaceOne(
+          { _id: targets.store._id } as never,
+          targets.store,
+          { upsert: true }
+        )
+      );
+    }
+    if (targets.user) {
+      tasks.push(
+        db.collection<UserRecord>('users').replaceOne(
+          { _id: targets.user._id } as never,
+          targets.user,
+          { upsert: true }
+        )
+      );
+    }
+    await Promise.all(tasks);
+  };
+
+  try {
+    await runUpsert(mongoDb);
+  } catch (err) {
+    if ((await switchToExistingMongoDbIfCaseMismatch(err)) && mongoDb) {
+      await ensureMongoIndexes(mongoDb);
+      await runUpsert(mongoDb);
+      return;
+    }
+    throw err;
   }
-  if (targets.user) {
-    tasks.push(
-      mongoDb.collection<UserRecord>('users').replaceOne(
-        { _id: targets.user._id } as never,
-        targets.user,
-        { upsert: true }
-      )
-    );
-  }
-  await Promise.all(tasks);
 }
 
 export async function saveDbAndSync(
   db: DatabaseSchema,
   targets?: { user?: UserRecord; store?: StoreRecord }
 ): Promise<void> {
-  dbCache = db;
-  catalogRevision += 1;
-  persistLocalJson(db);
-
   if (!mongoDb && isMongoConfigured()) {
     await ensureMongoConnected();
   }
@@ -768,6 +812,10 @@ export async function saveDbAndSync(
   } else if (process.env.NODE_ENV === 'production') {
     console.warn('WARNING: Running in production without connected MongoDB — data is using local JSON fallback.');
   }
+
+  dbCache = db;
+  catalogRevision += 1;
+  persistLocalJson(db);
 }
 
 export function queueMongoSync(schema: DatabaseSchema): void {
@@ -1969,27 +2017,43 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
 export async function initDb(): Promise<{ engine: 'mongodb' | 'local-json' }> {
   if (isMongoConfigured()) {
     try {
+      mongoLastUriFingerprint = fingerprintUri(getCleanMongoUri());
       const fromMongo = await connectMongoAndLoad(createInitialSeed);
       if (fromMongo) {
         activeEngine = 'mongodb';
         mongoLastStatus = 'connected';
         mongoLastReason = undefined;
+        mongoLastLoggedReason = undefined;
         dbCache = enrichCatalog(fromMongo);
         console.log('GreenBasket connected to MongoDB persistence.');
         return { engine: 'mongodb' };
       }
     } catch (err) {
+      if (client) {
+        await client.close().catch(() => {});
+        client = null;
+      }
+      mongoDb = null;
+      const reason = classifyMongoError(err);
       mongoLastStatus = 'connection-failed';
-      mongoLastReason = classifyMongoError(err);
+      mongoLastReason = reason;
+      mongoLastLoggedReason = reason;
       mongoLastRetryAt = Date.now();
-      console.warn(
-        'MongoDB unavailable, falling back to local persistent JSON store:',
-        mongoLastReason
-      );
+      if (reason === 'auth-failed') {
+        console.warn(
+          'MongoDB authentication failed (auth-failed). Verify MONGODB_URI username/password and URL-encode special characters; using local JSON store until credentials are updated.'
+        );
+      } else {
+        console.warn(
+          'MongoDB unavailable, falling back to local persistent JSON store:',
+          reason
+        );
+      }
     }
   } else {
     mongoLastStatus = 'not-configured';
     mongoLastReason = undefined;
+    mongoLastLoggedReason = undefined;
   }
 
   activeEngine = 'local-json';
