@@ -19,7 +19,16 @@ import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { NextFunction, Request, Response } from 'express';
-import { generateId, getDb, saveDb, toPublicUser, type PublicUser, type UserRole } from './db.js';
+import {
+  findUserByEmailFromMongo,
+  findUserByIdFromMongo,
+  generateId,
+  getDb,
+  saveDb,
+  toPublicUser,
+  type PublicUser,
+  type UserRole,
+} from './db.js';
 
 // ---------------------------------------------------------------------------
 // 1. CORS Allowlist Middleware
@@ -525,8 +534,20 @@ export async function getBetterAuthSession(headers: IncomingHttpHeaders) {
 // Fallback signing secret used only when JWT_SECRET is not provided in the environment.
 const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32).toString('hex');
 
+let warnedEphemeralJwt = false;
 function getJwtSecret(): string {
-  return process.env.JWT_SECRET?.trim() || EPHEMERAL_JWT_SECRET;
+  const explicit = process.env.JWT_SECRET?.trim();
+  if (explicit) return explicit;
+  const fallbackBase =
+    process.env.BETTER_AUTH_SECRET?.trim() || process.env.GOOGLE_CLIENT_SECRET?.trim();
+  if (fallbackBase) {
+    return crypto.createHmac('sha256', fallbackBase).update('greenbasket-jwt-v1').digest('hex');
+  }
+  if (!warnedEphemeralJwt && process.env.VERCEL) {
+    warnedEphemeralJwt = true;
+    console.warn('WARNING: Set JWT_SECRET in Vercel Backend env vars so login sessions stay valid across all serverless instances.');
+  }
+  return EPHEMERAL_JWT_SECRET;
 }
 
 export const SESSION_COOKIE_NAME = 'gb_session';
@@ -673,7 +694,13 @@ async function resolveUserFromRequest(
   if (token) {
     const payload = verifyAuthToken(token);
     if (payload) {
-      const found = db.users.find((u) => u._id === payload.sub);
+      let found = db.users.find((u) => u._id === payload.sub);
+      if (!found) {
+        found = (await findUserByIdFromMongo(payload.sub)) ?? undefined;
+      }
+      if (!found && payload.email) {
+        found = (await findUserByEmailFromMongo(payload.email)) ?? undefined;
+      }
       if (found && found.isActive) {
         const user = toPublicUser(found);
         req.user = user;
