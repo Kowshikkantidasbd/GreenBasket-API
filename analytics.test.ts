@@ -268,6 +268,17 @@ test('getAiProviderConfigs prioritizes Groq and Gemini ahead of Grok fallback', 
       getAiProviderConfigs().map((c) => c.provider),
       ['grok']
     );
+
+    // Prefix routing: keys pasted into another variable are routed by prefix (gsk_, AIza, xai-)
+    process.env.GROK_API_KEY = 'gsk_misplaced_groq_key';
+    process.env.GROQ_API_KEY = 'AIzaMisplacedGeminiKey';
+    delete process.env.GEMINI_API_KEY;
+    const routed = getAiProviderConfigs();
+    assert.deepEqual(
+      routed.map((c) => c.provider),
+      ['groq', 'gemini']
+    );
+    assert.match(routed[1].endpoint, /:streamGenerateContent\?alt=sse$/);
   } finally {
     for (const k of keys) {
       if (prev[k] === undefined) delete process.env[k];

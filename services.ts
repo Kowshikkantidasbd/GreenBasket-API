@@ -249,49 +249,69 @@ export function getAiProviderConfigs(): AiProviderConfig[] {
 
   const groqBase = (cleanEnvSecret(process.env.GROQ_BASE_URL) || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
   const groqModel = cleanEnvSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
-  const geminiBase = (cleanEnvSecret(process.env.GEMINI_BASE_URL) || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
+  const geminiBase = (cleanEnvSecret(process.env.GEMINI_BASE_URL) || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
   const geminiModel = cleanEnvSecret(process.env.GEMINI_MODEL) || 'gemini-2.5-flash';
   const grokBase = (cleanEnvSecret(process.env.GROK_BASE_URL || process.env.XAI_BASE_URL) || 'https://api.x.ai/v1').replace(/\/+$/, '');
   const grokModel = cleanEnvSecret(process.env.GROK_MODEL || process.env.XAI_MODEL) || 'grok-3-mini';
 
-  let grokFallbackKey = '';
-
-  if (isUsableAiKey(rawGroq)) {
-    if (rawGroq.startsWith('xai-')) {
-      grokFallbackKey = rawGroq;
-    } else {
-      configs.push({
-        provider: 'groq',
-        label: 'Groq AI',
-        apiKey: rawGroq,
-        endpoint: `${groqBase}/chat/completions`,
-        model: groqModel,
-      });
-    }
-  }
-
-  if (isUsableAiKey(rawGemini)) {
+  const seen = new Set<string>();
+  const addGroq = (key: string) => {
+    if (!key || seen.has(`groq:${key}`)) return;
+    seen.add(`groq:${key}`);
+    configs.push({
+      provider: 'groq',
+      label: 'Groq AI',
+      apiKey: key,
+      endpoint: `${groqBase}/chat/completions`,
+      model: groqModel,
+    });
+  };
+  const addGemini = (key: string) => {
+    if (!key || seen.has(`gemini:${key}`)) return;
+    seen.add(`gemini:${key}`);
     configs.push({
       provider: 'gemini',
       label: 'Gemini AI',
-      apiKey: rawGemini,
-      endpoint: `${geminiBase}/chat/completions`,
+      apiKey: key,
+      endpoint: `${geminiBase}/models/${encodeURIComponent(geminiModel)}:streamGenerateContent?alt=sse`,
       model: geminiModel,
     });
-  }
-
-  const xaiKey = (isUsableAiKey(rawGrok) ? rawGrok : '') || (isUsableAiKey(rawXai) ? rawXai : '') || grokFallbackKey;
-  if (xaiKey) {
+  };
+  const addGrok = (key: string) => {
+    if (!key || seen.has(`grok:${key}`)) return;
+    seen.add(`grok:${key}`);
     configs.push({
       provider: 'grok',
       label: 'Grok AI',
-      apiKey: xaiKey,
+      apiKey: key,
       endpoint: `${grokBase}/chat/completions`,
       model: grokModel,
     });
-  }
+  };
 
-  return configs;
+  const candidates: Array<{ env: 'groq' | 'gemini' | 'grok'; key: string }> = [
+    { env: 'groq', key: rawGroq },
+    { env: 'gemini', key: rawGemini },
+    { env: 'grok', key: rawGrok },
+    { env: 'grok', key: rawXai },
+  ];
+
+  // Route by explicit key prefix first (prevents mismatch if a key was pasted into another var)
+  const deferredGrok: string[] = [];
+  for (const item of candidates) {
+    if (!isUsableAiKey(item.key)) continue;
+    if (item.key.startsWith('gsk_')) addGroq(item.key);
+    else if (item.key.startsWith('AIza')) addGemini(item.key);
+    else if (item.key.startsWith('xai-')) deferredGrok.push(item.key);
+    else if (item.env === 'groq') addGroq(item.key);
+    else if (item.env === 'gemini') addGemini(item.key);
+    else deferredGrok.push(item.key);
+  }
+  for (const key of deferredGrok) addGrok(key);
+
+  // Ensure priority order: Groq -> Gemini -> Grok
+  const rank: Record<AiProviderConfig['provider'], number> = { groq: 0, gemini: 1, grok: 2 };
+  return configs.sort((a, b) => rank[a.provider] - rank[b.provider]);
 }
 
 export function isAiAssistantConfigured(): boolean {
@@ -742,13 +762,20 @@ async function runSingleAiStream(
   signal: AbortSignal,
   onDelta: (chunk: string) => void
 ): Promise<string> {
-  const response = await fetch(provider.endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-    },
-    body: JSON.stringify({
+  const isGeminiNative = provider.provider === 'gemini' && provider.endpoint.includes(':streamGenerateContent');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  let requestBody: Record<string, unknown>;
+
+  if (isGeminiNative) {
+    headers['x-goog-api-key'] = provider.apiKey;
+    requestBody = {
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.35, maxOutputTokens: 240 },
+    };
+  } else {
+    headers.Authorization = `Bearer ${provider.apiKey}`;
+    requestBody = {
       model: provider.model,
       stream: true,
       temperature: 0.35,
@@ -757,7 +784,13 @@ async function runSingleAiStream(
         { role: 'system', content: systemInstruction },
         { role: 'user', content: prompt },
       ],
-    }),
+    };
+  }
+
+  const response = await fetch(provider.endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(requestBody),
     signal,
   });
 
@@ -816,8 +849,11 @@ async function runSingleAiStream(
         try {
           const parsed = JSON.parse(data) as {
             choices?: Array<{ delta?: { content?: string } }>;
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
           };
-          const delta = parsed.choices?.[0]?.delta?.content;
+          const delta = isGeminiNative
+            ? parsed.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('')
+            : parsed.choices?.[0]?.delta?.content;
           if (typeof delta === 'string' && delta.length > 0) {
             text += delta;
             onDelta(delta);
@@ -962,16 +998,19 @@ async function runHedgedProviderStream(
   return { text, emitted: emittedAny };
 }
 
-function formatProviderError(err: unknown): Error {
-  const raw = err instanceof Error ? err.message : String(err || 'Unable to reach AI assistant.');
-  if (/doesn't have any credits|purchase those on https:\/\/console\.x\.ai|insufficient_quota|credit/i.test(raw)) {
-    const friendly = new Error(
-      'AI assistant credits are unavailable on the configured xAI (Grok) account. Add a free GROQ_API_KEY or GEMINI_API_KEY in your server environment variables.'
-    ) as Error & { statusCode?: number };
-    friendly.statusCode = 503;
-    return friendly;
-  }
-  return err instanceof Error ? err : new Error(raw);
+function formatProviderErrors(failures: Array<{ label: string; err: unknown }>): Error {
+  const cleanMsg = (label: string, err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || 'Request failed');
+    if (/doesn't have any credits|purchase those on https:\/\/console\.x\.ai|insufficient_quota/i.test(raw)) {
+      return `${label}: xAI account has no credits. Add a free GROQ_API_KEY or GEMINI_API_KEY (and redeploy Vercel).`;
+    }
+    return `${label}: ${raw}`;
+  };
+
+  const parts = failures.map((f) => cleanMsg(f.label, f.err));
+  const combined = new Error(parts.join(' | ')) as Error & { statusCode?: number };
+  combined.statusCode = 503;
+  return combined;
 }
 
 export async function streamGroceryAssistant(params: {
@@ -1027,7 +1066,7 @@ export async function streamGroceryAssistant(params: {
   }
 
   let finalReply = '';
-  let lastError: unknown = null;
+  const failures: Array<{ label: string; err: unknown }> = [];
   for (const provider of providers) {
     if (params.signal?.aborted) break;
     try {
@@ -1040,16 +1079,15 @@ export async function streamGroceryAssistant(params: {
       );
       finalReply = attempt.text;
       if (finalReply || params.signal?.aborted) {
-        lastError = null;
         break;
       }
     } catch (err) {
-      lastError = err;
+      failures.push({ label: provider.label, err });
     }
   }
 
-  if (lastError && !finalReply && !params.signal?.aborted) {
-    throw formatProviderError(lastError);
+  if (failures.length > 0 && !finalReply && !params.signal?.aborted) {
+    throw formatProviderErrors(failures);
   }
 
   if (params.signal?.aborted && !finalReply) {
