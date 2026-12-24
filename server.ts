@@ -584,7 +584,8 @@ export async function createApp(): Promise<express.Express> {
   // Register (Normal User or Store Manager) — saves immediately to MongoDB & signs user in
   app.post('/api/auth/register', async (req, res) => {
     const db = getDb();
-    const { name, email, photoUrl, password, role, storeName } = req.body ?? {};
+    const { name, email, photoUrl, password, role, storeName, autoSignIn } = req.body ?? {};
+    const shouldAutoSignIn = autoSignIn !== false;
 
     const cleanName = String(name || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -678,13 +679,20 @@ export async function createApp(): Promise<express.Express> {
       }
 
       const publicUser = toPublicUser(newUser);
-      const token = signAuthToken(publicUser);
-      setSessionCookie(res, token);
-      res.status(201).json({
-        message: 'Store Manager account created successfully!',
-        user: publicUser,
-        token,
-      });
+      if (shouldAutoSignIn) {
+        const token = signAuthToken(publicUser);
+        setSessionCookie(res, token);
+        res.status(201).json({
+          message: 'Store Manager account created successfully!',
+          user: publicUser,
+          token,
+        });
+      } else {
+        res.status(201).json({
+          message: 'Store Manager account created successfully! Please sign in.',
+          user: publicUser,
+        });
+      }
       return;
     }
 
@@ -711,13 +719,20 @@ export async function createApp(): Promise<express.Express> {
     }
 
     const publicUser = toPublicUser(newCustomer);
-    const token = signAuthToken(publicUser);
-    setSessionCookie(res, token);
-    res.status(201).json({
-      message: 'Account created successfully!',
-      user: publicUser,
-      token,
-    });
+    if (shouldAutoSignIn) {
+      const token = signAuthToken(publicUser);
+      setSessionCookie(res, token);
+      res.status(201).json({
+        message: 'Account created successfully!',
+        user: publicUser,
+        token,
+      });
+    } else {
+      res.status(201).json({
+        message: 'Account created successfully! Please sign in.',
+        user: publicUser,
+      });
+    }
   });
 
   // Login (Email + Password) — strictly requires a registered account
@@ -894,14 +909,18 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  app.post('/api/auth/logout', async (req, res) => {
-    try {
-      await auth.api.signOut({ headers: fromNodeHeaders(req.headers) });
-    } catch {
-      // Ignore if no BetterAuth session cookie was active
-    }
+  app.post('/api/auth/logout', (req, res) => {
+    const cookieHeader = String(req.headers.cookie || '');
+    const hasBetterAuthCookie = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/i.test(cookieHeader);
+
     clearSessionCookie(res);
     res.json({ ok: true });
+
+    if (hasBetterAuthCookie) {
+      void auth.api.signOut({ headers: fromNodeHeaders(req.headers) }).catch(() => {
+        // Ignore if BetterAuth session was already expired or unavailable
+      });
+    }
   });
 
   // Update own profile
