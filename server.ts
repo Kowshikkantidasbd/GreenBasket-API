@@ -267,10 +267,10 @@ export async function createApp(): Promise<express.Express> {
     }
     const role = req.query.role === 'manager' ? 'manager' : 'customer';
     const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin);
-    const secureAttr = redirectUri.startsWith('https://') ? '; Secure' : '';
+    const cookieAttrs = redirectUri.startsWith('https://') ? '; Secure; SameSite=None' : '; SameSite=Lax';
     res.setHeader(
       'Set-Cookie',
-      `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly${secureAttr}; SameSite=None`
+      `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly${cookieAttrs}`
     );
     res.redirect(302, url);
   });
@@ -286,18 +286,18 @@ export async function createApp(): Promise<express.Express> {
     const role = req.query.role === 'manager' ? 'manager' : 'customer';
     const rawOpenerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
     const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin);
-    const secureAttr = redirectUri.startsWith('https://') ? '; Secure' : '';
+    const cookieAttrs = redirectUri.startsWith('https://') ? '; Secure; SameSite=None' : '; SameSite=Lax';
     res.setHeader(
       'Set-Cookie',
-      `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly${secureAttr}; SameSite=None`
+      `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; Path=/; Max-Age=600; HttpOnly${cookieAttrs}`
     );
     res.json({ url, redirectUri });
   });
 
   // Google OAuth 2.0 callback handler (registered with and without trailing slash)
   app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
-    const secureAttr = getGoogleRedirectUri().startsWith('https://') ? '; Secure' : '';
-    const clearStateCookieHeader = `${OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${secureAttr}; SameSite=None`;
+    const cookieAttrs = getGoogleRedirectUri().startsWith('https://') ? '; Secure; SameSite=None' : '; SameSite=Lax';
+    const clearStateCookieHeader = `${OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${cookieAttrs}`;
     const errorParam = typeof req.query.error === 'string' ? req.query.error : undefined;
     const code = typeof req.query.code === 'string' ? req.query.code : undefined;
     const state = typeof req.query.state === 'string' ? req.query.state : undefined;
