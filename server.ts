@@ -2245,6 +2245,18 @@ export async function createApp(): Promise<express.Express> {
     return { db, message, history, cartItems, userContext };
   };
 
+  app.get(['/api/ai/assistant', '/api/ai/assistant/stream'], (req, res) => {
+    res.json({
+      ok: true,
+      endpoint: req.path,
+      method: 'POST',
+      aiConfigured: isAiAssistantConfigured(),
+      aiProviders: getAiProviderConfigs().map((p) => p.provider),
+      message:
+        'GreenBasket AI Assistant is online. Send a POST request with JSON { "message": "..." } or use the chat button on GreenBasket.',
+    });
+  });
+
   app.post('/api/ai/assistant', attachOptionalUser, aiRateLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const { db, message, history, cartItems, userContext } = parseAssistantPayload(req);
