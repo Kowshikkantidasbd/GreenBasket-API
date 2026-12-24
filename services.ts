@@ -1,9 +1,9 @@
 /**
- * GreenBasket Backend Services (Payments, ImgBB Uploads, Groq/Grok AI & Analytics)
+ * GreenBasket Backend Services (Payments, ImgBB Uploads, Multi-Provider AI & Analytics)
  *
  * Consolidated helper module for:
  * 1. Callback URLs, ImgBB image uploads (`IMGBB_API_KEY`), and Stripe Checkout (`STRIPE_SECRET_KEY`).
- * 2. Groq / Grok (xAI) AI Grocery Shopping Assistant (`GROQ_API_KEY`, `GROK_API_KEY`, or `XAI_API_KEY`).
+ * 2. Groq / Gemini / Grok (xAI) AI Grocery Shopping Assistant (`GROQ_API_KEY`, `GEMINI_API_KEY`, `GROK_API_KEY`, or `XAI_API_KEY`).
  * 3. Pure KPI, chart-series, and catalog filter/pagination helpers.
  *
  * No secret keys are ever returned to the browser.
@@ -214,11 +214,11 @@ export async function verifyStripeCheckoutSession(sessionId: string): Promise<{
 }
 
 // ---------------------------------------------------------------------------
-// 2. Groq / Grok (xAI) AI Grocery Shopping Assistant
+// 2. Groq / Gemini / Grok (xAI) AI Grocery Shopping Assistant
 // ---------------------------------------------------------------------------
 
 interface AiProviderConfig {
-  provider: 'groq' | 'grok';
+  provider: 'groq' | 'gemini' | 'grok';
   label: string;
   apiKey: string;
   endpoint: string;
@@ -236,48 +236,66 @@ function cleanEnvSecret(raw: string | undefined): string {
   return cleaned;
 }
 
-function getAiProviderConfig(): AiProviderConfig | null {
-  const groqKey = cleanEnvSecret(process.env.GROQ_API_KEY);
-  const grokKey = cleanEnvSecret(process.env.GROK_API_KEY);
-  const xaiKey = cleanEnvSecret(process.env.XAI_API_KEY);
+function isUsableAiKey(val: string): boolean {
+  return Boolean(val && !/^(MY_.*KEY|OPTIONAL_.*|REPLACE_WITH_.*)$/i.test(val));
+}
 
-  const validGroq = groqKey && !/^MY_.*KEY$/i.test(groqKey) ? groqKey : '';
-  const validGrok = grokKey && !/^MY_.*KEY$/i.test(grokKey) ? grokKey : '';
-  const validXai = xaiKey && !/^MY_.*KEY$/i.test(xaiKey) ? xaiKey : '';
+export function getAiProviderConfigs(): AiProviderConfig[] {
+  const configs: AiProviderConfig[] = [];
+  const rawGroq = cleanEnvSecret(process.env.GROQ_API_KEY);
+  const rawGemini = cleanEnvSecret(process.env.GEMINI_API_KEY);
+  const rawGrok = cleanEnvSecret(process.env.GROK_API_KEY);
+  const rawXai = cleanEnvSecret(process.env.XAI_API_KEY);
 
-  const apiKey = validGroq || validGrok || validXai;
-  if (!apiKey) return null;
+  const groqBase = (cleanEnvSecret(process.env.GROQ_BASE_URL) || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+  const groqModel = cleanEnvSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
+  const geminiBase = (cleanEnvSecret(process.env.GEMINI_BASE_URL) || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
+  const geminiModel = cleanEnvSecret(process.env.GEMINI_MODEL) || 'gemini-2.5-flash';
+  const grokBase = (cleanEnvSecret(process.env.GROK_BASE_URL || process.env.XAI_BASE_URL) || 'https://api.x.ai/v1').replace(/\/+$/, '');
+  const grokModel = cleanEnvSecret(process.env.GROK_MODEL || process.env.XAI_MODEL) || 'grok-3-mini';
 
-  const isXai =
-    apiKey.startsWith('xai-') ||
-    (!apiKey.startsWith('gsk_') && !validGroq && Boolean(validGrok || validXai));
+  let grokFallbackKey = '';
 
-  if (isXai) {
-    const baseUrl = (cleanEnvSecret(process.env.GROK_BASE_URL || process.env.XAI_BASE_URL) || 'https://api.x.ai/v1').replace(/\/+$/, '');
-    const model =
-      cleanEnvSecret(process.env.GROK_MODEL || process.env.XAI_MODEL) || 'grok-4.7';
-    return {
-      provider: 'grok',
-      label: 'Grok AI',
-      apiKey,
-      endpoint: `${baseUrl}/chat/completions`,
-      model,
-    };
+  if (isUsableAiKey(rawGroq)) {
+    if (rawGroq.startsWith('xai-')) {
+      grokFallbackKey = rawGroq;
+    } else {
+      configs.push({
+        provider: 'groq',
+        label: 'Groq AI',
+        apiKey: rawGroq,
+        endpoint: `${groqBase}/chat/completions`,
+        model: groqModel,
+      });
+    }
   }
 
-  const baseUrl = (cleanEnvSecret(process.env.GROQ_BASE_URL) || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
-  const model = cleanEnvSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
-  return {
-    provider: 'groq',
-    label: 'Groq AI',
-    apiKey,
-    endpoint: `${baseUrl}/chat/completions`,
-    model,
-  };
+  if (isUsableAiKey(rawGemini)) {
+    configs.push({
+      provider: 'gemini',
+      label: 'Gemini AI',
+      apiKey: rawGemini,
+      endpoint: `${geminiBase}/chat/completions`,
+      model: geminiModel,
+    });
+  }
+
+  const xaiKey = (isUsableAiKey(rawGrok) ? rawGrok : '') || (isUsableAiKey(rawXai) ? rawXai : '') || grokFallbackKey;
+  if (xaiKey) {
+    configs.push({
+      provider: 'grok',
+      label: 'Grok AI',
+      apiKey: xaiKey,
+      endpoint: `${grokBase}/chat/completions`,
+      model: grokModel,
+    });
+  }
+
+  return configs;
 }
 
 export function isAiAssistantConfigured(): boolean {
-  return Boolean(getAiProviderConfig());
+  return getAiProviderConfigs().length > 0;
 }
 
 export interface AssistantTurn {
@@ -816,6 +834,146 @@ async function runSingleAiStream(
   return text.trim();
 }
 
+async function runHedgedProviderStream(
+  provider: AiProviderConfig,
+  prompt: string,
+  systemInstruction: string,
+  externalSignal: AbortSignal | undefined,
+  onTextDelta: (chunk: string) => void
+): Promise<{ text: string; emitted: boolean }> {
+  let emittedAny = false;
+  const text = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let winner: number | null = null;
+    let firstAttemptFailed = false;
+    let hedgeStarted = false;
+    const controllers: AbortController[] = [];
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    };
+
+    const abortOthers = (keepIdx: number) => {
+      controllers.forEach((ctrl, idx) => {
+        if (idx !== keepIdx) ctrl.abort();
+      });
+    };
+
+    const onExternalAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      controllers.forEach((c) => c.abort());
+      resolve('');
+    };
+
+    if (externalSignal?.aborted) {
+      resolve('');
+      return;
+    }
+    externalSignal?.addEventListener('abort', onExternalAbort);
+
+    const launch = (idx: number) => {
+      const ctrl = new AbortController();
+      controllers[idx] = ctrl;
+
+      runSingleAiStream(provider, prompt, systemInstruction, ctrl.signal, (chunk) => {
+        if (settled || externalSignal?.aborted) return;
+        if (winner === null) {
+          winner = idx;
+          if (hedgeTimer) {
+            clearTimeout(hedgeTimer);
+            hedgeTimer = null;
+          }
+          abortOthers(idx);
+        }
+        if (winner !== idx) return;
+        emittedAny = true;
+        onTextDelta(chunk);
+      })
+        .then((resultText) => {
+          if (settled) return;
+          if (winner !== null && winner !== idx) return;
+          if (!resultText) {
+            if (!hedgeStarted) {
+              hedgeStarted = true;
+              launch(1);
+              return;
+            }
+            if (!firstAttemptFailed) {
+              firstAttemptFailed = true;
+              return;
+            }
+            settled = true;
+            cleanup();
+            reject(new Error(`Empty response received from ${provider.label}.`));
+            return;
+          }
+          settled = true;
+          cleanup();
+          abortOthers(idx);
+          resolve(resultText);
+        })
+        .catch((err) => {
+          if (settled || externalSignal?.aborted) return;
+          const nonRetryable = Boolean((err as { nonRetryable?: boolean })?.nonRetryable);
+          if (nonRetryable || (winner === idx && emittedAny)) {
+            settled = true;
+            cleanup();
+            reject(err);
+            return;
+          }
+          if (!hedgeStarted) {
+            firstAttemptFailed = true;
+            hedgeStarted = true;
+            if (hedgeTimer) {
+              clearTimeout(hedgeTimer);
+              hedgeTimer = null;
+            }
+            launch(1);
+            return;
+          }
+          if (winner === null) {
+            if (!firstAttemptFailed) {
+              firstAttemptFailed = true;
+              return;
+            }
+            settled = true;
+            cleanup();
+            reject(err);
+          }
+        });
+    };
+
+    launch(0);
+    hedgeTimer = setTimeout(() => {
+      if (!settled && winner === null && !hedgeStarted && !externalSignal?.aborted) {
+        hedgeStarted = true;
+        launch(1);
+      }
+    }, HEDGE_DELAY_MS);
+  });
+
+  return { text, emitted: emittedAny };
+}
+
+function formatProviderError(err: unknown): Error {
+  const raw = err instanceof Error ? err.message : String(err || 'Unable to reach AI assistant.');
+  if (/doesn't have any credits|purchase those on https:\/\/console\.x\.ai|insufficient_quota|credit/i.test(raw)) {
+    const friendly = new Error(
+      'AI assistant credits are unavailable on the configured xAI (Grok) account. Add a free GROQ_API_KEY or GEMINI_API_KEY in your server environment variables.'
+    ) as Error & { statusCode?: number };
+    friendly.statusCode = 503;
+    return friendly;
+  }
+  return err instanceof Error ? err : new Error(raw);
+}
+
 export async function streamGroceryAssistant(params: {
   message: string;
   history: AssistantTurn[];
@@ -828,10 +986,10 @@ export async function streamGroceryAssistant(params: {
   signal?: AbortSignal;
   onTextDelta: (chunk: string) => void;
 }): Promise<GroceryAssistantResult> {
-  const provider = getAiProviderConfig();
-  if (!provider) {
+  const providers = getAiProviderConfigs();
+  if (providers.length === 0) {
     const err = new Error(
-      'GROQ_API_KEY or GROK_API_KEY is not configured. Please add your Groq (gsk_...) or Grok/xAI (xai-...) API key in Settings > Secrets.'
+      'AI assistant is not configured. Please set GROQ_API_KEY, GEMINI_API_KEY, or GROK_API_KEY in your server environment variables.'
     ) as Error & { statusCode?: number };
     err.statusCode = 503;
     throw err;
@@ -868,124 +1026,31 @@ export async function streamGroceryAssistant(params: {
     }
   }
 
-  // Hedged execution: fire a single backup stream only if no first token arrives within HEDGE_DELAY_MS.
-  const finalReply = await new Promise<string>((resolve, reject) => {
-    let settled = false;
-    let winner: number | null = null;
-    let firstAttemptFailed = false;
-    let hedgeStarted = false;
-    let emittedAny = false;
-    const controllers: AbortController[] = [];
-    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (hedgeTimer) {
-        clearTimeout(hedgeTimer);
-        hedgeTimer = null;
+  let finalReply = '';
+  let lastError: unknown = null;
+  for (const provider of providers) {
+    if (params.signal?.aborted) break;
+    try {
+      const attempt = await runHedgedProviderStream(
+        provider,
+        prompt,
+        systemInstruction,
+        params.signal,
+        params.onTextDelta
+      );
+      finalReply = attempt.text;
+      if (finalReply || params.signal?.aborted) {
+        lastError = null;
+        break;
       }
-      params.signal?.removeEventListener('abort', onExternalAbort);
-    };
-
-    const abortOthers = (keepIdx: number) => {
-      controllers.forEach((ctrl, idx) => {
-        if (idx !== keepIdx) ctrl.abort();
-      });
-    };
-
-    const onExternalAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      controllers.forEach((c) => c.abort());
-      resolve('');
-    };
-
-    if (params.signal?.aborted) {
-      resolve('');
-      return;
+    } catch (err) {
+      lastError = err;
     }
-    params.signal?.addEventListener('abort', onExternalAbort);
+  }
 
-    const launch = (idx: number) => {
-      const ctrl = new AbortController();
-      controllers[idx] = ctrl;
-
-      runSingleAiStream(provider, prompt, systemInstruction, ctrl.signal, (chunk) => {
-        if (settled || params.signal?.aborted) return;
-        if (winner === null) {
-          winner = idx;
-          if (hedgeTimer) {
-            clearTimeout(hedgeTimer);
-            hedgeTimer = null;
-          }
-          abortOthers(idx);
-        }
-        if (winner !== idx) return;
-        emittedAny = true;
-        params.onTextDelta(chunk);
-      })
-        .then((text) => {
-          if (settled) return;
-          if (winner !== null && winner !== idx) return;
-          if (!text) {
-            if (!hedgeStarted) {
-              hedgeStarted = true;
-              launch(1);
-              return;
-            }
-            if (!firstAttemptFailed) {
-              firstAttemptFailed = true;
-              return;
-            }
-            settled = true;
-            cleanup();
-            reject(new Error(`Empty response received from ${provider.label}.`));
-            return;
-          }
-          settled = true;
-          cleanup();
-          abortOthers(idx);
-          resolve(text);
-        })
-        .catch((err) => {
-          if (settled || params.signal?.aborted) return;
-          const nonRetryable = Boolean((err as { nonRetryable?: boolean })?.nonRetryable);
-          if (nonRetryable || (winner === idx && emittedAny)) {
-            settled = true;
-            cleanup();
-            reject(err);
-            return;
-          }
-          if (!hedgeStarted) {
-            firstAttemptFailed = true;
-            hedgeStarted = true;
-            if (hedgeTimer) {
-              clearTimeout(hedgeTimer);
-              hedgeTimer = null;
-            }
-            launch(1);
-            return;
-          }
-          if (winner === null) {
-            if (!firstAttemptFailed) {
-              firstAttemptFailed = true;
-              return;
-            }
-            settled = true;
-            cleanup();
-            reject(err);
-          }
-        });
-    };
-
-    launch(0);
-    hedgeTimer = setTimeout(() => {
-      if (!settled && winner === null && !hedgeStarted && !params.signal?.aborted) {
-        hedgeStarted = true;
-        launch(1);
-      }
-    }, HEDGE_DELAY_MS);
-  });
+  if (lastError && !finalReply && !params.signal?.aborted) {
+    throw formatProviderError(lastError);
+  }
 
   if (params.signal?.aborted && !finalReply) {
     return { reply: '', suggestedProductIds: [], followUpPrompts: [] };
@@ -1025,7 +1090,7 @@ export function prewarmAssistantCache(params: {
   coupons?: CouponRecord[];
   reviews?: ReviewRecord[];
 }): void {
-  if (!getAiProviderConfig()) return;
+  if (!isAiAssistantConfigured()) return;
   void Promise.allSettled(
     PREWARM_PROMPTS.map((message) =>
       streamGroceryAssistant({
@@ -1041,7 +1106,7 @@ export function prewarmAssistantCache(params: {
   );
 }
 
-/** Non-streaming helper sharing the same fast Groq / Grok (xAI) backend. */
+/** Non-streaming helper sharing the same fast Groq / Gemini / Grok (xAI) backend. */
 export async function runGroceryAssistant(params: {
   message: string;
   history: AssistantTurn[];

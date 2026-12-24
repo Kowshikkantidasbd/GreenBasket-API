@@ -5,6 +5,7 @@ import {
   aggregateCustomerOverview,
   aggregateManagerOverview,
   filterAndPaginateProducts,
+  getAiProviderConfigs,
 } from './services.js';
 import {
   extractDbNameFromMongoCaseError,
@@ -244,5 +245,34 @@ test('normalizeMongoUriCredentials encodes special characters without double-enc
     extractMongoDbNameFromUri('mongodb+srv://user:pass@cluster.mongodb.net/GreenBasket?retryWrites=true'),
     'GreenBasket'
   );
+});
+
+test('getAiProviderConfigs prioritizes Groq and Gemini ahead of Grok fallback', () => {
+  const keys = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'GROK_API_KEY', 'XAI_API_KEY'] as const;
+  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    process.env.GROQ_API_KEY = 'gsk_test_123';
+    process.env.GEMINI_API_KEY = 'AIzaTest123';
+    process.env.GROK_API_KEY = 'xai-test-123';
+    delete process.env.XAI_API_KEY;
+
+    const list = getAiProviderConfigs();
+    assert.deepEqual(
+      list.map((c) => c.provider),
+      ['groq', 'gemini', 'grok']
+    );
+
+    delete process.env.GROQ_API_KEY;
+    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
+    assert.deepEqual(
+      getAiProviderConfigs().map((c) => c.provider),
+      ['grok']
+    );
+  } finally {
+    for (const k of keys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+  }
 });
 
