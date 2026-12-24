@@ -250,7 +250,7 @@ export function getAiProviderConfigs(): AiProviderConfig[] {
   const groqBase = (cleanEnvSecret(process.env.GROQ_BASE_URL) || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
   const groqModel = cleanEnvSecret(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
   const geminiBase = (cleanEnvSecret(process.env.GEMINI_BASE_URL) || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
-  const geminiModel = cleanEnvSecret(process.env.GEMINI_MODEL) || 'gemini-2.5-flash';
+  const geminiModel = cleanEnvSecret(process.env.GEMINI_MODEL) || 'gemini-3.5-flash-lite';
   const grokBase = (cleanEnvSecret(process.env.GROK_BASE_URL || process.env.XAI_BASE_URL) || 'https://api.x.ai/v1').replace(/\/+$/, '');
   const grokModel = cleanEnvSecret(process.env.GROK_MODEL || process.env.XAI_MODEL) || 'grok-3-mini';
 
@@ -849,10 +849,10 @@ async function runSingleAiStream(
         try {
           const parsed = JSON.parse(data) as {
             choices?: Array<{ delta?: { content?: string } }>;
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
           };
           const delta = isGeminiNative
-            ? parsed.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('')
+            ? parsed.candidates?.[0]?.content?.parts?.map((p) => (p.thought ? '' : p.text || '')).join('')
             : parsed.choices?.[0]?.delta?.content;
           if (typeof delta === 'string' && delta.length > 0) {
             text += delta;

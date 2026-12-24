@@ -278,7 +278,7 @@ test('getAiProviderConfigs prioritizes Groq and Gemini ahead of Grok fallback', 
       routed.map((c) => c.provider),
       ['groq', 'gemini']
     );
-    assert.match(routed[1].endpoint, /:streamGenerateContent\?alt=sse$/);
+    assert.match(routed[1].endpoint, /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse$/);
   } finally {
     for (const k of keys) {
       if (prev[k] === undefined) delete process.env[k];
