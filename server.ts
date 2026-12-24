@@ -984,9 +984,16 @@ export async function createApp(): Promise<express.Express> {
       discountedCount: number;
       totalReviews: number;
     };
+    etag: string;
+    summaryJson: string;
+    storesJson: string;
+    couponsJson: string;
+    featuredJson: string;
+    dealsJson: string;
   }
 
   let catalogSnapshotCache: CatalogSnapshot | null = null;
+  const productDetailJsonCache = new Map<string, { revision: number; etag: string; json: string }>();
   const getCatalogSnapshot = (): CatalogSnapshot => {
     const rev = getCatalogRevision();
     if (catalogSnapshotCache && catalogSnapshotCache.revision === rev) {
@@ -1054,6 +1061,17 @@ export async function createApp(): Promise<express.Express> {
       .map(([name, info]) => ({ name, count: info.count, imageUrl: info.imageUrl }))
       .sort((a, b) => b.count - a.count);
 
+    const stats = {
+      totalProducts: db.products.length,
+      totalStores: activeStores.length,
+      inStockCount,
+      discountedCount: discounted.length,
+      totalReviews: db.reviews.length,
+    };
+
+    const etag = `W/"cat-${rev}"`;
+    productDetailJsonCache.clear();
+
     catalogSnapshotCache = {
       revision: rev,
       productById,
@@ -1063,39 +1081,54 @@ export async function createApp(): Promise<express.Express> {
       offerProducts,
       categories,
       activeCoupons,
-      stats: {
-        totalProducts: db.products.length,
-        totalStores: activeStores.length,
-        inStockCount,
-        discountedCount: discounted.length,
-        totalReviews: db.reviews.length,
-      },
+      stats,
+      etag,
+      summaryJson: JSON.stringify({
+        featuredProducts,
+        offerProducts,
+        stores: activeStores,
+        categories,
+        activeCoupons,
+        stats,
+      }),
+      storesJson: JSON.stringify({ stores: activeStores }),
+      couponsJson: JSON.stringify({ coupons: activeCoupons }),
+      featuredJson: JSON.stringify({ items: featuredProducts }),
+      dealsJson: JSON.stringify({ items: offerProducts }),
     };
     return catalogSnapshotCache;
   };
 
-  const setPublicCache = (res: express.Response, seconds = 15) => {
+  const setPublicCache = (res: express.Response, seconds = 30) => {
     res.setHeader('Cache-Control', `public, max-age=${seconds}, stale-while-revalidate=${seconds * 4}`);
   };
 
-  // Single batched endpoint powering HomePage & Footer in <1ms
-  app.get('/api/storefront/summary', (_req, res) => {
+  const sendCachedJson = (
+    req: express.Request,
+    res: express.Response,
+    etag: string,
+    jsonBody: string,
+    seconds = 30
+  ) => {
+    res.setHeader('ETag', etag);
+    setPublicCache(res, seconds);
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(jsonBody);
+  };
+
+  // Single batched endpoint powering HomePage & Footer in <0.5ms (pre-serialized + ETag)
+  app.get('/api/storefront/summary', (req, res) => {
     const snap = getCatalogSnapshot();
-    setPublicCache(res, 15);
-    res.json({
-      featuredProducts: snap.featuredProducts,
-      offerProducts: snap.offerProducts,
-      stores: snap.activeStores,
-      categories: snap.categories,
-      activeCoupons: snap.activeCoupons,
-      stats: snap.stats,
-    });
+    sendCachedJson(req, res, snap.etag, snap.summaryJson, 30);
   });
 
-  app.get('/api/coupons/active', (_req, res) => {
+  app.get('/api/coupons/active', (req, res) => {
     const snap = getCatalogSnapshot();
-    setPublicCache(res, 30);
-    res.json({ coupons: snap.activeCoupons });
+    sendCachedJson(req, res, `W/"cpn-${snap.revision}"`, snap.couponsJson, 45);
   });
 
   app.post('/api/newsletter', (req, res) => {
@@ -1117,14 +1150,13 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  app.get('/api/stores', (_req, res) => {
+  app.get('/api/stores', (req, res) => {
     const snap = getCatalogSnapshot();
-    setPublicCache(res, 20);
-    res.json({ stores: snap.activeStores });
+    sendCachedJson(req, res, `W/"str-${snap.revision}"`, snap.storesJson, 30);
   });
 
   // Update Store Profile & Cover Photo (only assigned Store Manager or Admin)
-  app.patch('/api/stores/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/stores/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const store = db.stores.find((s) => s._id === req.params.id);
     if (!store) {
@@ -1165,7 +1197,7 @@ export async function createApp(): Promise<express.Express> {
       store.deliveryEta = deliveryEta.trim();
     }
 
-    saveDb(db);
+    await saveDbAndSync(db, { store });
     res.json({ store });
   });
 
@@ -1196,16 +1228,14 @@ export async function createApp(): Promise<express.Express> {
     res.json(result);
   });
 
-  app.get('/api/products/featured', (_req, res) => {
+  app.get('/api/products/featured', (req, res) => {
     const snap = getCatalogSnapshot();
-    setPublicCache(res, 15);
-    res.json({ items: snap.featuredProducts });
+    sendCachedJson(req, res, `W/"feat-${snap.revision}"`, snap.featuredJson, 30);
   });
 
-  app.get('/api/products/deals', (_req, res) => {
+  app.get('/api/products/deals', (req, res) => {
     const snap = getCatalogSnapshot();
-    setPublicCache(res, 15);
-    res.json({ items: snap.offerProducts });
+    sendCachedJson(req, res, `W/"deal-${snap.revision}"`, snap.dealsJson, 30);
   });
 
   app.get('/api/products/suggestions', (req, res) => {
@@ -1274,8 +1304,14 @@ export async function createApp(): Promise<express.Express> {
   });
 
   app.get('/api/products/:id', (req, res) => {
-    const db = getDb();
     const snap = getCatalogSnapshot();
+    const cachedDetail = productDetailJsonCache.get(req.params.id);
+    if (cachedDetail && cachedDetail.revision === snap.revision) {
+      sendCachedJson(req, res, cachedDetail.etag, cachedDetail.json, 25);
+      return;
+    }
+
+    const db = getDb();
     const product = snap.productById.get(req.params.id);
     if (!product) {
       res.status(404).json({ message: 'Product not found.' });
@@ -1292,8 +1328,11 @@ export async function createApp(): Promise<express.Express> {
     const relatedProducts = db.products
       .filter((p) => p._id !== product._id && (p.category === product.category || p.storeId === product.storeId))
       .slice(0, 4);
-    setPublicCache(res, 10);
-    res.json({ product, store, reviews, avgRating, relatedProducts });
+
+    const etag = `W/"prd-${product._id}-${snap.revision}"`;
+    const json = JSON.stringify({ product, store, reviews, avgRating, relatedProducts });
+    productDetailJsonCache.set(product._id, { revision: snap.revision, etag, json });
+    sendCachedJson(req, res, etag, json, 25);
   });
 
   // -------------------------------------------------------------------------
@@ -2095,7 +2134,7 @@ export async function createApp(): Promise<express.Express> {
     '/api/admin/managers/:id/toggle',
     requireAuth,
     requireRole('admin'),
-    (req, res) => {
+    async (req, res) => {
       const db = getDb();
       const manager = db.users.find((u) => u._id === req.params.id && u.role === 'manager');
       if (!manager) {
@@ -2103,7 +2142,7 @@ export async function createApp(): Promise<express.Express> {
         return;
       }
       manager.isActive = !manager.isActive;
-      saveDb(db);
+      await saveDbAndSync(db, { user: manager });
       res.json({ manager: toPublicUser(manager) });
     }
   );
