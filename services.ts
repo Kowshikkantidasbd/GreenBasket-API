@@ -332,6 +332,12 @@ let cachedCouponsLine = '';
 let cachedTopDealsLine = '';
 let cachedReviewsLine = '';
 let cachedActiveCouponCodes: string[] = [];
+let cachedProductIndex: Array<{
+  id: string;
+  nameLower: string;
+  words: string[];
+  stock: number;
+}> = [];
 
 function getCatalogSignature(
   products: ProductRecord[],
@@ -395,6 +401,15 @@ function ensureStaticCatalogLines(
     cachedReviewsLine = '';
   }
 
+  cachedProductIndex = products.map((p) => {
+    const nameLower = p.name.toLowerCase();
+    const words = nameLower
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+    return { id: p._id, nameLower, words, stock: p.stock };
+  });
+
   return sig;
 }
 
@@ -417,7 +432,7 @@ function selectRelevantCatalogLines(
     .split(/\s+/)
     .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
 
-  const maxItems = isMetaOnlyQuery ? 6 : 12;
+  const maxItems = isMetaOnlyQuery ? 4 : 9;
 
   const scored = products.map((p) => {
     const hay = `${p.name} ${p.category} ${p.storeName} ${p.description}`.toLowerCase();
@@ -575,35 +590,50 @@ function buildAssistantContext(params: {
   };
 }
 
-/** Fast server-side product matching (<0.2ms) so Gemini skips generating JSON metadata trailers. */
+/** Fast pre-indexed product matching (<0.1ms) returning up to 3 in-stock matches. */
 function inferTopProductFromText(text: string, products: ProductRecord[]): string[] {
   const lower = text.toLowerCase();
-  // Exact full name match first
-  for (const p of products) {
-    if (p.name.length >= 4 && lower.includes(p.name.toLowerCase())) {
-      return [p._id];
+  const matched: Array<{ id: string; score: number }> = [];
+  const seen = new Set<string>();
+
+  const index =
+    cachedProductIndex.length === products.length
+      ? cachedProductIndex
+      : products.map((p) => {
+          const nameLower = p.name.toLowerCase();
+          return {
+            id: p._id,
+            nameLower,
+            words: nameLower
+              .replace(/[^a-z0-9\s]/g, ' ')
+              .split(/\s+/)
+              .filter((w) => w.length >= 4 && !STOP_WORDS.has(w)),
+            stock: p.stock,
+          };
+        });
+
+  for (const entry of index) {
+    if (entry.nameLower.length >= 4 && lower.includes(entry.nameLower)) {
+      matched.push({ id: entry.id, score: 100 + (entry.stock > 0 ? 5 : 0) });
+      seen.add(entry.id);
     }
   }
-  // Best multi-word token overlap fallback
-  let bestId = '';
-  let bestScore = 0;
-  for (const p of products) {
-    if (p.stock <= 0) continue;
-    const words = p.name
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+
+  for (const entry of index) {
+    if (seen.has(entry.id) || entry.stock <= 0) continue;
     let hits = 0;
-    for (const w of words) {
+    for (const w of entry.words) {
       if (lower.includes(w)) hits += 1;
     }
-    if (hits >= 2 && hits > bestScore) {
-      bestScore = hits;
-      bestId = p._id;
+    if (hits >= 2) {
+      matched.push({ id: entry.id, score: hits * 10 });
     }
   }
-  return bestId ? [bestId] : [];
+
+  return matched
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map((m) => m.id);
 }
 
 /** Instant zero-latency follow-up chips grounded in real live state. */
