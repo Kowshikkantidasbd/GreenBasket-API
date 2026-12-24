@@ -41,25 +41,18 @@ import {
   type AuthenticatedRequest,
 } from './auth.js';
 import {
-  addNotificationForUser,
   aggregateAdminOverviewMongo,
   aggregateManagerOverviewMongo,
-  clearNotificationsForUser,
   findUserByEmailFromMongo,
   generateId,
   getCatalogRevision,
   getDb,
   getMongoDiagnostics,
-  getNotificationsForUser,
   getStorageEngine,
   initDb,
-  markAllNotificationsRead,
-  markNotificationRead,
   saveDb,
   saveDbAndSync,
   toPublicUser,
-  type CartItem,
-  type NotificationVariant,
   type OrderRecord,
   type OrderStatus,
   type PaymentMethod,
@@ -68,6 +61,7 @@ import {
   type TransactionRecord,
   type UserRecord,
 } from './db.js';
+import { createProxyRouter } from './proxy.js';
 import {
   aggregateAdminOverview,
   aggregateCategoryBreakdown,
@@ -1156,56 +1150,15 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  app.get('/api/stores', (req, res) => {
-    const snap = getCatalogSnapshot();
-    sendCachedJson(req, res, `W/"str-${snap.revision}"`, snap.storesJson, 30);
-  });
-
-  // Update Store Profile & Cover Photo (only assigned Store Manager or Admin)
-  app.patch('/api/stores/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
-    const db = getDb();
-    const store = db.stores.find((s) => s._id === req.params.id);
-    if (!store) {
-      res.status(404).json({ message: 'Store not found.' });
-      return;
-    }
-    const isAdmin = req.user!.role === 'admin';
-    const isOwnerManager =
-      req.user!.role === 'manager' &&
-      (req.user!.storeId === store._id || store.managerId === req.user!._id);
-    if (!isAdmin && !isOwnerManager) {
-      res.status(403).json({ message: 'Only the store manager or an admin can update this store profile.' });
-      return;
-    }
-
-    const { coverPhotoUrl, logoUrl, description, neighborhood, deliveryEta } = req.body ?? {};
-    if (typeof coverPhotoUrl === 'string') {
-      if (!isSafeHttpUrl(coverPhotoUrl.trim())) {
-        res.status(400).json({ message: 'Cover photo URL must be a valid http(s) URL or local path.' });
-        return;
-      }
-      store.coverPhotoUrl = coverPhotoUrl.trim();
-    }
-    if (typeof logoUrl === 'string') {
-      if (!isSafeHttpUrl(logoUrl.trim())) {
-        res.status(400).json({ message: 'Logo URL must be a valid http(s) URL or local path.' });
-        return;
-      }
-      store.logoUrl = logoUrl.trim();
-    }
-    if (typeof description === 'string' && description.trim()) {
-      store.description = description.trim();
-    }
-    if (typeof neighborhood === 'string' && neighborhood.trim()) {
-      store.neighborhood = neighborhood.trim();
-    }
-    if (typeof deliveryEta === 'string' && deliveryEta.trim()) {
-      store.deliveryEta = deliveryEta.trim();
-    }
-
-    await saveDbAndSync(db, { store });
-    res.json({ store });
-  });
+  // Partner Store Profile & Notifications Proxy (backend/proxy.ts)
+  app.use(
+    '/api',
+    createProxyRouter({
+      getCatalogSnapshot,
+      sendCachedJson,
+      isSafeHttpUrl,
+    })
+  );
 
   // Products catalog with advanced search, filtering & optional limit ("all" returns full catalog)
   app.get('/api/products', (req, res) => {
@@ -1345,39 +1298,7 @@ export async function createApp(): Promise<express.Express> {
   // Cart, Wishlist & Coupons
   // -------------------------------------------------------------------------
 
-  app.get('/api/cart', requireAuth, (req: AuthenticatedRequest, res) => {
-    const db = getDb();
-    const items = db.carts[req.user!._id] ?? [];
-    res.json({ items });
-  });
-
-  app.put('/api/cart', requireAuth, (req: AuthenticatedRequest, res) => {
-    const db = getDb();
-    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-    const sanitized: CartItem[] = [];
-    const seenIds = new Set<string>();
-    for (const item of rawItems) {
-      const product = db.products.find((p) => p._id === item.productId);
-      if (!product || product.stock <= 0 || seenIds.has(product._id)) continue;
-      seenIds.add(product._id);
-      const qty = Math.max(1, Math.min(product.stock, Math.floor(Number(item.quantity) || 1)));
-      sanitized.push({
-        productId: product._id,
-        name: product.name,
-        imageUrl: product.imageUrl,
-        storeId: product.storeId,
-        storeName: product.storeName,
-        unit: product.unit,
-        unitPrice: getEffectiveUnitPrice(product),
-        regularPrice: product.regularPrice,
-        quantity: qty,
-        stock: product.stock,
-      });
-    }
-    db.carts[req.user!._id] = sanitized;
-    saveDb(db);
-    res.json({ items: sanitized });
-  });
+  // Cart & Add-to-Cart routes are mounted via backend/proxy.ts above.
 
   // Wishlist endpoints
   app.get('/api/wishlist', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1418,77 +1339,7 @@ export async function createApp(): Promise<express.Express> {
     res.json({ saved, productIds: ids });
   });
 
-  // Notifications API proxy (scoped per signed-in user)
-  app.get('/api/notifications', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const notifications = await getNotificationsForUser(req.user!._id);
-      res.json({ notifications });
-    } catch {
-      res.status(500).json({ message: 'Unable to load notifications.' });
-    }
-  });
-
-  app.post('/api/notifications', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-      if (!rawMessage) {
-        res.status(400).json({ message: 'Notification message is required.' });
-        return;
-      }
-      const rawVariant = req.body?.variant;
-      const variant: NotificationVariant =
-        rawVariant === 'success' || rawVariant === 'error' || rawVariant === 'info'
-          ? rawVariant
-          : 'info';
-      const rawId = typeof req.body?.id === 'string' ? req.body.id.trim().slice(0, 120) : undefined;
-      const rawCreatedAt =
-        typeof req.body?.createdAt === 'string' && !Number.isNaN(Date.parse(req.body.createdAt))
-          ? req.body.createdAt
-          : undefined;
-
-      const notification = await addNotificationForUser(req.user!._id, {
-        id: rawId,
-        message: rawMessage.slice(0, 300),
-        variant,
-        createdAt: rawCreatedAt,
-      });
-      res.status(201).json({ notification });
-    } catch {
-      res.status(500).json({ message: 'Unable to save notification.' });
-    }
-  });
-
-  app.patch('/api/notifications/:id/read', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const notifId = String(req.params.id || '').trim().slice(0, 120);
-      if (!notifId) {
-        res.status(400).json({ message: 'Notification ID is required.' });
-        return;
-      }
-      await markNotificationRead(req.user!._id, notifId);
-      res.json({ ok: true });
-    } catch {
-      res.status(500).json({ message: 'Unable to update notification.' });
-    }
-  });
-
-  app.post('/api/notifications/read-all', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      await markAllNotificationsRead(req.user!._id);
-      res.json({ ok: true });
-    } catch {
-      res.status(500).json({ message: 'Unable to mark notifications as read.' });
-    }
-  });
-
-  app.delete('/api/notifications', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      await clearNotificationsForUser(req.user!._id);
-      res.json({ ok: true });
-    } catch {
-      res.status(500).json({ message: 'Unable to clear notifications.' });
-    }
-  });
+  // Notifications routes are mounted via backend/proxy.ts above.
 
   // Validate coupon code
   app.post('/api/coupons/validate', requireAuth, (req, res) => {
