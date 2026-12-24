@@ -200,6 +200,17 @@ export interface WishlistItem {
   createdAt: string;
 }
 
+export type NotificationVariant = 'success' | 'error' | 'info';
+
+export interface NotificationRecord {
+  id: string;
+  userId: string;
+  message: string;
+  variant: NotificationVariant;
+  createdAt: string;
+  read: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Optional MongoDB Persistence Adapter
 // ---------------------------------------------------------------------------
@@ -2136,4 +2147,148 @@ export function toPublicUser(user: UserRecord): PublicUser {
 
 export function generateId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Per-User Notifications Store (MongoDB Collection + In-Memory Fallback)
+// ---------------------------------------------------------------------------
+
+const MAX_USER_NOTIFICATIONS = 25;
+const memoryNotifications = new Map<string, NotificationRecord[]>();
+let notificationIndexReady = false;
+
+async function ensureNotificationIndex(): Promise<void> {
+  if (notificationIndexReady || !mongoDb) return;
+  try {
+    await mongoDb
+      .collection<NotificationRecord>('notifications')
+      .createIndex({ userId: 1, createdAt: -1 }, { name: 'idx_notifications_user_date' });
+    notificationIndexReady = true;
+  } catch {
+    // Non-fatal; query still works without the index
+  }
+}
+
+export async function getNotificationsForUser(userId: string): Promise<NotificationRecord[]> {
+  if (!userId) return [];
+  if (activeEngine === 'mongodb' && mongoDb) {
+    try {
+      await ensureNotificationIndex();
+      return await mongoDb
+        .collection<NotificationRecord>('notifications')
+        .find({ userId })
+        .sort({ createdAt: -1 })
+        .limit(MAX_USER_NOTIFICATIONS)
+        .toArray();
+    } catch {
+      // Fall back to memory
+    }
+  }
+  return (memoryNotifications.get(userId) || []).slice(0, MAX_USER_NOTIFICATIONS);
+}
+
+export async function addNotificationForUser(
+  userId: string,
+  input: { id?: string; message: string; variant: NotificationVariant; createdAt?: string }
+): Promise<NotificationRecord> {
+  const record: NotificationRecord = {
+    id: input.id?.trim() || generateId('notif'),
+    userId,
+    message: input.message.trim().slice(0, 300),
+    variant: input.variant,
+    createdAt: input.createdAt || new Date().toISOString(),
+    read: false,
+  };
+
+  if (activeEngine === 'mongodb' && mongoDb) {
+    try {
+      await ensureNotificationIndex();
+      const col = mongoDb.collection<NotificationRecord>('notifications');
+      await col.updateOne(
+        { id: record.id, userId },
+        { $setOnInsert: record },
+        { upsert: true }
+      );
+      // Trim oldest items past MAX_USER_NOTIFICATIONS per user
+      const stale = await col
+        .find({ userId }, { projection: { id: 1 } })
+        .sort({ createdAt: -1 })
+        .skip(MAX_USER_NOTIFICATIONS)
+        .toArray();
+      if (stale.length > 0) {
+        await col.deleteMany({
+          userId,
+          id: { $in: stale.map((item) => item.id) },
+        });
+      }
+      return record;
+    } catch {
+      // Fall back to memory
+    }
+  }
+
+  const existing = memoryNotifications.get(userId) || [];
+  if (!existing.some((item) => item.id === record.id)) {
+    memoryNotifications.set(userId, [record, ...existing].slice(0, MAX_USER_NOTIFICATIONS));
+  }
+  return record;
+}
+
+export async function markNotificationRead(userId: string, id: string): Promise<boolean> {
+  if (!userId || !id) return false;
+  if (activeEngine === 'mongodb' && mongoDb) {
+    try {
+      const result = await mongoDb
+        .collection<NotificationRecord>('notifications')
+        .updateOne({ userId, id }, { $set: { read: true } });
+      return result.matchedCount > 0;
+    } catch {
+      // Fall back to memory
+    }
+  }
+  const existing = memoryNotifications.get(userId) || [];
+  let updated = false;
+  memoryNotifications.set(
+    userId,
+    existing.map((item) => {
+      if (item.id === id) {
+        updated = true;
+        return { ...item, read: true };
+      }
+      return item;
+    })
+  );
+  return updated;
+}
+
+export async function markAllNotificationsRead(userId: string): Promise<void> {
+  if (!userId) return;
+  if (activeEngine === 'mongodb' && mongoDb) {
+    try {
+      await mongoDb
+        .collection<NotificationRecord>('notifications')
+        .updateMany({ userId, read: false }, { $set: { read: true } });
+      return;
+    } catch {
+      // Fall back to memory
+    }
+  }
+  const existing = memoryNotifications.get(userId) || [];
+  memoryNotifications.set(
+    userId,
+    existing.map((item) => ({ ...item, read: true }))
+  );
+}
+
+export async function clearNotificationsForUser(userId: string): Promise<void> {
+  if (!userId) return;
+  if (activeEngine === 'mongodb' && mongoDb) {
+    try {
+      await mongoDb.collection<NotificationRecord>('notifications').deleteMany({ userId });
+      return;
+    } catch {
+      // Fall back to memory
+    }
+  }
+  memoryNotifications.delete(userId);
 }
