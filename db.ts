@@ -1045,7 +1045,7 @@ function hashSeedPassword(password: string): string {
   return `${salt}:${derived}`;
 }
 
-interface DefaultStoreManagerSeed {
+interface EnvStoreManagerSeed {
   _id: string;
   name: string;
   email: string;
@@ -1054,43 +1054,72 @@ interface DefaultStoreManagerSeed {
   storeName: string;
 }
 
-const DEFAULT_STORE_MANAGERS: DefaultStoreManagerSeed[] = [
-  {
-    _id: 'user_store_meadowbrook',
-    name: 'Meadowbrook Farm Manager',
-    email: 'meadowbrook@greenbasket.app',
-    password: process.env.STORE_MEADOWBROOK_PASSWORD?.trim() || 'Meadow123!',
-    storeId: 'store_meadowbrook',
-    storeName: 'Meadowbrook Farm',
-  },
-  {
-    _id: 'user_store_valley',
-    name: 'Valley Creamery Manager',
-    email: 'valley@greenbasket.app',
-    password: process.env.STORE_VALLEY_PASSWORD?.trim() || 'Valley123!',
-    storeId: 'store_valley',
-    storeName: 'Valley Creamery & Bakery',
-  },
-  {
-    _id: 'user_store_harbor',
-    name: 'Harbor Pantry Manager',
-    email: 'harbor@greenbasket.app',
-    password: process.env.STORE_HARBOR_PASSWORD?.trim() || 'Harbor123!',
-    storeId: 'store_harbor',
-    storeName: 'Harbor Pantry & Organics',
-  },
-  {
-    _id: 'user_store_cedar',
-    name: 'Cedar Grove Manager',
-    email: 'cedar@greenbasket.app',
-    password: process.env.STORE_CEDAR_PASSWORD?.trim() || 'Cedar123!',
-    storeId: 'store_cedar',
-    storeName: 'Cedar Grove Roasters & Market',
-  },
-];
+/**
+ * Store manager accounts are provisioned strictly from server-side environment
+ * variables (never hardcoded in source control).
+ */
+function getConfiguredStoreManagers(): EnvStoreManagerSeed[] {
+  const specs: Array<{
+    id: string;
+    name: string;
+    emailEnv: string;
+    passEnv: string;
+    storeId: string;
+    storeName: string;
+  }> = [
+    {
+      id: 'user_store_meadowbrook',
+      name: 'Meadowbrook Farm Manager',
+      emailEnv: 'STORE_MEADOWBROOK_EMAIL',
+      passEnv: 'STORE_MEADOWBROOK_PASSWORD',
+      storeId: 'store_meadowbrook',
+      storeName: 'Meadowbrook Farm',
+    },
+    {
+      id: 'user_store_valley',
+      name: 'Valley Creamery Manager',
+      emailEnv: 'STORE_VALLEY_EMAIL',
+      passEnv: 'STORE_VALLEY_PASSWORD',
+      storeId: 'store_valley',
+      storeName: 'Valley Creamery & Bakery',
+    },
+    {
+      id: 'user_store_harbor',
+      name: 'Harbor Pantry Manager',
+      emailEnv: 'STORE_HARBOR_EMAIL',
+      passEnv: 'STORE_HARBOR_PASSWORD',
+      storeId: 'store_harbor',
+      storeName: 'Harbor Pantry & Organics',
+    },
+    {
+      id: 'user_store_cedar',
+      name: 'Cedar Grove Manager',
+      emailEnv: 'STORE_CEDAR_EMAIL',
+      passEnv: 'STORE_CEDAR_PASSWORD',
+      storeId: 'store_cedar',
+      storeName: 'Cedar Grove Roasters & Market',
+    },
+  ];
 
-function createDefaultStoreManagerUsers(nowIso: string): UserRecord[] {
-  return DEFAULT_STORE_MANAGERS.map((mgr) => ({
+  const list: EnvStoreManagerSeed[] = [];
+  for (const s of specs) {
+    const email = process.env[s.emailEnv]?.trim().toLowerCase() || '';
+    const password = process.env[s.passEnv]?.trim() || '';
+    if (!email || !password) continue;
+    list.push({
+      _id: s.id,
+      name: s.name,
+      email,
+      password,
+      storeId: s.storeId,
+      storeName: s.storeName,
+    });
+  }
+  return list;
+}
+
+function createConfiguredStoreManagerUsers(nowIso: string): UserRecord[] {
+  return getConfiguredStoreManagers().map((mgr) => ({
     _id: mgr._id,
     name: mgr.name,
     email: mgr.email,
@@ -1117,7 +1146,7 @@ export function createInitialSeed(): DatabaseSchema {
         'Certified organic produce, crisp greens, and orchard harvests delivered within hours of picking.',
       deliveryEta: '30–45 min',
       rating: 4.9,
-      managerId: 'user_store_meadowbrook',
+      managerId: '',
       coverPhotoUrl: '/src/assets/images/hero_fresh_harvest_1797496521078.jpg',
       isActive: true,
     },
@@ -1130,7 +1159,7 @@ export function createInitialSeed(): DatabaseSchema {
         'Pasture-raised glass-bottle dairy, hearth-baked sourdough loaves, and cultured farmstead butter.',
       deliveryEta: '35–50 min',
       rating: 4.8,
-      managerId: 'user_store_valley',
+      managerId: '',
       coverPhotoUrl: '/src/assets/images/hero_dairy_bakery_1797496520812.jpg',
       isActive: true,
     },
@@ -1143,7 +1172,7 @@ export function createInitialSeed(): DatabaseSchema {
         'Cold-pressed olive oils, raw wildflower honey, single-origin roasts, and coastal seafood.',
       deliveryEta: '40–55 min',
       rating: 4.85,
-      managerId: 'user_store_harbor',
+      managerId: '',
       coverPhotoUrl: '/src/assets/images/hero_pantry_express_1797496520263.jpg',
       isActive: true,
     },
@@ -1156,13 +1185,13 @@ export function createInitialSeed(): DatabaseSchema {
         'Small-batch matcha, cold-pressed juices, artisan dark chocolate, roasted nuts, and breakfast pantry goods.',
       deliveryEta: '25–40 min',
       rating: 4.92,
-      managerId: 'user_store_cedar',
+      managerId: '',
       coverPhotoUrl: '/src/assets/images/product_cold_pressed_juice_1797921301603.jpg',
       isActive: true,
     },
   ];
 
-  const users: UserRecord[] = createDefaultStoreManagerUsers(nowIso);
+  const users: UserRecord[] = createConfiguredStoreManagerUsers(nowIso);
 
   const products: ProductRecord[] = [
     {
@@ -1677,7 +1706,7 @@ export function createInitialSeed(): DatabaseSchema {
       orderNumber: 'GB-2026-1001',
       customerId: 'user_cust_demo',
       customerName: 'Amina Chowdhury',
-      customerEmail: 'customer@greenbasket.app',
+      customerEmail: 'buyer.sample@example.com',
       storeId: 'store_meadowbrook',
       storeName: 'Meadowbrook Farm',
       items: [
@@ -1721,7 +1750,7 @@ export function createInitialSeed(): DatabaseSchema {
       orderNumber: 'GB-2026-1002',
       customerId: 'user_cust_demo',
       customerName: 'Amina Chowdhury',
-      customerEmail: 'customer@greenbasket.app',
+      customerEmail: 'buyer.sample@example.com',
       storeId: 'store_valley',
       storeName: 'Valley Creamery & Bakery',
       items: [
@@ -1765,7 +1794,7 @@ export function createInitialSeed(): DatabaseSchema {
       orderNumber: 'GB-2026-1003',
       customerId: 'user_cust_demo',
       customerName: 'Amina Chowdhury',
-      customerEmail: 'customer@greenbasket.app',
+      customerEmail: 'buyer.sample@example.com',
       storeId: 'store_harbor',
       storeName: 'Harbor Pantry & Organics',
       items: [
@@ -2006,6 +2035,7 @@ const LEGACY_DEMO_USER_IDS = new Set([
   'user_mgr_harbor',
   'user_mgr_cedar',
   'user_cust_demo',
+  'user_admin_default',
 ]);
 
 const LEGACY_DEMO_EMAILS = new Set([
@@ -2242,9 +2272,9 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     }
   }
 
-  // Idempotently ensure the 4 partner stores have active manager accounts
+  // Provision optional store manager accounts ONLY when configured via env vars
   const nowIso = new Date().toISOString();
-  for (const seedMgr of DEFAULT_STORE_MANAGERS) {
+  for (const seedMgr of getConfiguredStoreManagers()) {
     const store = schema.stores.find((s) => s._id === seedMgr.storeId);
     if (!store) continue;
     let existingMgr = schema.users.find(

@@ -531,7 +531,7 @@ export async function createApp(): Promise<express.Express> {
   app.post('/api/auth/claim-admin', async (req, res) => {
     const db = getDb();
     if (process.env.ADMIN_PASSCODE?.trim()) {
-      res.status(403).json({ message: 'Admin passcode is managed by environment configuration.' });
+      res.status(403).json({ message: 'Admin account setup is disabled.' });
       return;
     }
     if (db.users.some((u) => u.role === 'admin')) {
@@ -742,12 +742,22 @@ export async function createApp(): Promise<express.Express> {
     }
 
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
     const existing =
       (await findUserByEmailFromMongo(cleanEmail)) ||
       db.users.find((u) => u.email.toLowerCase() === cleanEmail);
     const nowIso = new Date().toISOString();
 
-    if (envPasscode && cleanPassword === envPasscode && (!existing || existing.role === 'admin')) {
+    const passcodeMatches = Boolean(
+      envPasscode &&
+        crypto.timingSafeEqual(
+          crypto.createHash('sha256').update(cleanPassword).digest(),
+          crypto.createHash('sha256').update(envPasscode).digest()
+        )
+    );
+    const adminEmailAllowed = !envAdminEmail || cleanEmail === envAdminEmail;
+
+    if (envPasscode && passcodeMatches && adminEmailAllowed && (!existing || existing.role === 'admin')) {
       let adminUser = existing;
       if (!adminUser) {
         adminUser = {
@@ -850,7 +860,7 @@ export async function createApp(): Promise<express.Express> {
     }
     if (user.role === 'admin') {
       res.status(403).json({
-        message: 'Administrator passwords cannot be reset from this form. Use your configured ADMIN_PASSCODE or contact platform support.',
+        message: 'Administrator passwords cannot be reset from this form. Contact your system owner.',
       });
       return;
     }
