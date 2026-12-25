@@ -270,7 +270,8 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
     const role = req.query.role === 'manager' ? 'manager' : 'customer';
-    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin);
+    const mode = req.query.mode === 'register' ? 'register' : 'login';
+    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin, mode);
     const cookieAttrs = redirectUri.startsWith('https://') ? '; Secure; SameSite=None' : '; SameSite=Lax';
     res.setHeader(
       'Set-Cookie',
@@ -288,8 +289,9 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
     const role = req.query.role === 'manager' ? 'manager' : 'customer';
+    const mode = req.query.mode === 'register' ? 'register' : 'login';
     const rawOpenerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
-    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin);
+    const { url, nonce, redirectUri } = createGoogleAuthUrl(role, rawOpenerOrigin, mode);
     const cookieAttrs = redirectUri.startsWith('https://') ? '; Secure; SameSite=None' : '; SameSite=Lax';
     res.setHeader(
       'Set-Cookie',
@@ -332,9 +334,20 @@ export async function createApp(): Promise<express.Express> {
       });
 
       const db = getDb();
+      const normalizedGoogleEmail = profile.email.trim().toLowerCase();
       let user =
-        (await findUserByEmailFromMongo(profile.email)) ||
-        db.users.find((u) => u.email.toLowerCase() === profile.email);
+        (await findUserByEmailFromMongo(normalizedGoogleEmail)) ||
+        db.users.find((u) => u.email.toLowerCase() === normalizedGoogleEmail);
+      if (user && pending.mode === 'register') {
+        res.status(409).type('html').send(
+          renderOAuthCallbackHtml(
+            false,
+            'An account with this Gmail already exists. Please log in instead.',
+            { targetOrigin: pending.openerOrigin }
+          )
+        );
+        return;
+      }
       let createdStore: StoreRecord | undefined;
       const nowIso = new Date().toISOString();
       if (!user) {
@@ -365,7 +378,7 @@ export async function createApp(): Promise<express.Express> {
         user = {
           _id: userId,
           name: profile.name,
-          email: profile.email,
+          email: normalizedGoogleEmail,
           passwordHash: '',
           photoUrl: isSafeHttpUrl(profile.photoUrl) ? profile.photoUrl : '',
           role: pending.role,
@@ -376,30 +389,14 @@ export async function createApp(): Promise<express.Express> {
           lastLoginAt: nowIso,
         };
         db.users.push(user);
-        try {
-          await saveDbAndSync(db, { user, store: createdStore });
-        } catch (saveErr) {
-          db.users = db.users.filter((u) => u._id !== user!._id);
-          if (createdStore) {
-            db.stores = db.stores.filter((s) => s._id !== createdStore!._id);
-          }
-          throw saveErr;
-        }
+        await saveDbAndSync(db, { user, store: createdStore });
       } else {
         // Keep existing role/name intact; fill Google avatar if missing and record last login
-        const prevPhotoUrl = user.photoUrl;
-        const prevLastLoginAt = user.lastLoginAt;
         if (!user.photoUrl && profile.photoUrl && isSafeHttpUrl(profile.photoUrl)) {
           user.photoUrl = profile.photoUrl;
         }
         user.lastLoginAt = nowIso;
-        try {
-          await saveDbAndSync(db, { user });
-        } catch (saveErr) {
-          user.photoUrl = prevPhotoUrl;
-          user.lastLoginAt = prevLastLoginAt;
-          throw saveErr;
-        }
+        await saveDbAndSync(db, { user });
       }
 
       if (!user.isActive) {
@@ -415,7 +412,7 @@ export async function createApp(): Promise<express.Express> {
       const token = signAuthToken(publicUser);
       res.setHeader('Set-Cookie', [
         clearStateCookieHeader,
-        `gb_session=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; Secure; SameSite=None`,
+        `gb_session=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly${cookieAttrs}`,
       ]);
       res.type('html').send(
         renderOAuthCallbackHtml(true, undefined, {
@@ -570,14 +567,7 @@ export async function createApp(): Promise<express.Express> {
       lastLoginAt: nowIso,
     };
     db.users.push(adminUser);
-    try {
-      await saveDbAndSync(db, { user: adminUser });
-    } catch (err) {
-      db.users = db.users.filter((u) => u._id !== adminUser._id);
-      console.error('Claim admin save error:', err);
-      res.status(500).json({ message: 'Failed to save administrator account. Please try again.' });
-      return;
-    }
+    await saveDbAndSync(db, { user: adminUser });
 
     const publicUser = toPublicUser(adminUser);
     const token = signAuthToken(publicUser);
@@ -677,9 +667,7 @@ export async function createApp(): Promise<express.Express> {
       } catch (err) {
         db.users = db.users.filter((u) => u._id !== newUser._id);
         db.stores = db.stores.filter((s) => s._id !== newStore._id);
-        console.error('Manager registration save error:', err);
-        res.status(500).json({ message: 'Could not save your account right now. Please try again.' });
-        return;
+        throw err;
       }
 
       const publicUser = toPublicUser(newUser);
@@ -717,9 +705,7 @@ export async function createApp(): Promise<express.Express> {
       await saveDbAndSync(db, { user: newCustomer });
     } catch (err) {
       db.users = db.users.filter((u) => u._id !== newCustomer._id);
-      console.error('Customer registration save error:', err);
-      res.status(500).json({ message: 'Could not save your account right now. Please try again.' });
-      return;
+      throw err;
     }
 
     const publicUser = toPublicUser(newCustomer);
@@ -759,8 +745,6 @@ export async function createApp(): Promise<express.Express> {
 
     if (envPasscode && cleanPassword === envPasscode && (!existing || existing.role === 'admin')) {
       let adminUser = existing;
-      const createdAdmin = !adminUser;
-      const prevLastLoginAt = adminUser?.lastLoginAt;
       if (!adminUser) {
         adminUser = {
           _id: generateId('user_admin'),
@@ -777,18 +761,7 @@ export async function createApp(): Promise<express.Express> {
       } else {
         adminUser.lastLoginAt = nowIso;
       }
-      try {
-        await saveDbAndSync(db, { user: adminUser });
-      } catch (err) {
-        if (createdAdmin) {
-          db.users = db.users.filter((u) => u._id !== adminUser!._id);
-        } else {
-          adminUser.lastLoginAt = prevLastLoginAt;
-        }
-        console.error('Admin login save error:', err);
-        res.status(500).json({ message: 'Login failed due to a database error. Please try again.' });
-        return;
-      }
+      await saveDbAndSync(db, { user: adminUser });
       const publicUser = toPublicUser(adminUser);
       const token = signAuthToken(publicUser);
       setSessionCookie(res, token);
@@ -817,16 +790,8 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
-    const prevLastLoginAt = existing.lastLoginAt;
     existing.lastLoginAt = nowIso;
-    try {
-      await saveDbAndSync(db, { user: existing });
-    } catch (err) {
-      existing.lastLoginAt = prevLastLoginAt;
-      console.error('Login save error:', err);
-      res.status(500).json({ message: 'Login failed due to a database error. Please try again.' });
-      return;
-    }
+    await saveDbAndSync(db, { user: existing });
 
     const publicUser = toPublicUser(existing);
     const token = signAuthToken(publicUser);
@@ -953,13 +918,7 @@ export async function createApp(): Promise<express.Express> {
     }
     if (typeof phone === 'string') user.phone = phone.trim();
     if (typeof address === 'string') user.address = address.trim();
-    try {
-      await saveDbAndSync(db, { user });
-    } catch (err) {
-      console.error('Profile update save error:', err);
-      res.status(500).json({ message: 'Could not save profile changes. Please try again.' });
-      return;
-    }
+    await saveDbAndSync(db, { user });
     res.json({ user: toPublicUser(user) });
   });
 
@@ -2420,9 +2379,7 @@ export async function createApp(): Promise<express.Express> {
 
   if (!IS_PROD && !isVercel && hasFrontendConfig) {
     const vitePkg = 'vite';
-    const { createServer: createViteServer } = (await import(vitePkg)) as {
-      createServer: (config: Record<string, unknown>) => Promise<{ middlewares: express.RequestHandler }>;
-    };
+    const { createServer: createViteServer } = await import(vitePkg);
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), 'frontend', 'vite.config.ts'),
       server: { middlewareMode: true },

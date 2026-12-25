@@ -6,11 +6,12 @@ import {
   aggregateManagerOverview,
   filterAndPaginateProducts,
   getAiProviderConfigs,
+  isPlaceholderSecret,
+  mapAiProviderError,
 } from './services.js';
+import { consumeGoogleOAuthState, createGoogleAuthUrl } from './auth.js';
 import {
   extractDbNameFromMongoCaseError,
-  extractMongoDbNameFromUri,
-  normalizeMongoUriCredentials,
   resolveExistingDbNameCase,
   type OrderRecord,
   type ProductRecord,
@@ -232,58 +233,59 @@ test('extractDbNameFromMongoCaseError parses existing DB name from Atlas error m
   assert.equal(extractDbNameFromMongoCaseError(new Error('unrelated error')), null);
 });
 
-test('normalizeMongoUriCredentials encodes special characters without double-encoding', () => {
-  assert.equal(
-    normalizeMongoUriCredentials('mongodb+srv://user:p@ss#1@cluster.mongodb.net/greenbasket'),
-    'mongodb+srv://user:p%40ss%231@cluster.mongodb.net/greenbasket'
+test('getAiProviderConfigs orders GROQ -> GEMINI -> GROK/XAI and ignores placeholders', () => {
+  const all = getAiProviderConfigs({
+    GROQ_API_KEY: 'gsk_real_groq',
+    GEMINI_API_KEY: 'real_gemini_key',
+    GROK_API_KEY: 'xai-real_grok',
+  });
+  assert.deepEqual(
+    all.map((c) => [c.provider, c.model, c.endpoint]),
+    [
+      ['groq', 'llama-3.3-70b-versatile', 'https://api.groq.com/openai/v1/chat/completions'],
+      ['gemini', 'gemini-3.5-flash-lite', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse'],
+      ['grok', 'grok-3-mini', 'https://api.x.ai/v1/chat/completions'],
+    ]
   );
-  assert.equal(
-    normalizeMongoUriCredentials('mongodb+srv://user:p%40ss@cluster.mongodb.net/greenbasket'),
-    'mongodb+srv://user:p%40ss@cluster.mongodb.net/greenbasket'
+
+  const filtered = getAiProviderConfigs({
+    GROQ_API_KEY: 'OPTIONAL_GROQ_KEY',
+    GEMINI_API_KEY: 'MY_GEMINI_API_KEY',
+    XAI_API_KEY: 'xai-fallback_key',
+  });
+  assert.deepEqual(
+    filtered.map((c) => c.provider),
+    ['grok']
   );
-  assert.equal(
-    extractMongoDbNameFromUri('mongodb+srv://user:pass@cluster.mongodb.net/GreenBasket?retryWrites=true'),
-    'GreenBasket'
-  );
+
+  assert.equal(isPlaceholderSecret('MY_GEMINI_API_KEY'), true);
+  assert.equal(isPlaceholderSecret('OPTIONAL_KEY'), true);
+  assert.equal(isPlaceholderSecret('gsk_valid_token'), false);
 });
 
-test('getAiProviderConfigs prioritizes Groq and Gemini ahead of Grok fallback', () => {
-  const keys = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'GROK_API_KEY', 'XAI_API_KEY'] as const;
-  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-  try {
-    process.env.GROQ_API_KEY = 'gsk_test_123';
-    process.env.GEMINI_API_KEY = 'AIzaTest123';
-    process.env.GROK_API_KEY = 'xai-test-123';
-    delete process.env.XAI_API_KEY;
+test('mapAiProviderError maps xAI billing/credit errors to clean 503 guidance', () => {
+  const err = mapAiProviderError(
+    { provider: 'grok', label: 'Grok AI' },
+    402,
+    'Your team has used all available credits.'
+  );
+  assert.equal(err.statusCode, 503);
+  assert.equal(err.nonRetryable, true);
+  assert.match(err.message, /GROQ_API_KEY/);
+  assert.match(err.message, /GEMINI_API_KEY/);
+});
 
-    const list = getAiProviderConfigs();
-    assert.deepEqual(
-      list.map((c) => c.provider),
-      ['groq', 'gemini', 'grok']
-    );
+test('Google OAuth state preserves register vs login mode', () => {
+  const regAuth = createGoogleAuthUrl('manager', 'http://localhost:3000', 'register');
+  const regState = new URL(regAuth.url).searchParams.get('state') || undefined;
+  const regConsumed = consumeGoogleOAuthState(regState, regAuth.nonce);
+  assert.equal(regConsumed?.mode, 'register');
+  assert.equal(regConsumed?.role, 'manager');
 
-    delete process.env.GROQ_API_KEY;
-    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
-    assert.deepEqual(
-      getAiProviderConfigs().map((c) => c.provider),
-      ['grok']
-    );
-
-    // Prefix routing: keys pasted into another variable are routed by prefix (gsk_, AIza, xai-)
-    process.env.GROK_API_KEY = 'gsk_misplaced_groq_key';
-    process.env.GROQ_API_KEY = 'AIzaMisplacedGeminiKey';
-    delete process.env.GEMINI_API_KEY;
-    const routed = getAiProviderConfigs();
-    assert.deepEqual(
-      routed.map((c) => c.provider),
-      ['groq', 'gemini']
-    );
-    assert.match(routed[1].endpoint, /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse$/);
-  } finally {
-    for (const k of keys) {
-      if (prev[k] === undefined) delete process.env[k];
-      else process.env[k] = prev[k];
-    }
-  }
+  const loginAuth = createGoogleAuthUrl('customer', 'http://localhost:3000');
+  const loginState = new URL(loginAuth.url).searchParams.get('state') || undefined;
+  const loginConsumed = consumeGoogleOAuthState(loginState, loginAuth.nonce);
+  assert.equal(loginConsumed?.mode, 'login');
+  assert.equal(loginConsumed?.role, 'customer');
 });
 

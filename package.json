@@ -6,7 +6,7 @@
   "description": "GreenBasket Node.js + Express + BetterAuth + CORS backend service",
   "scripts": {
     "dev": "tsx ./index.ts",
-    "start": "tsx ./index.ts",
+    "start": "node --experimental-strip-types ./index.ts",
     "test": "tsx --test ./analytics.test.ts ./pricing.test.ts"
   },
   "dependencies": {

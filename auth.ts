@@ -168,6 +168,7 @@ interface PendingGoogleState {
   nonceHash: string;
   codeVerifier: string;
   role: 'customer' | 'manager';
+  mode: 'login' | 'register';
   redirectUri: string;
   openerOrigin: string;
   expiresAt: number;
@@ -178,6 +179,7 @@ interface EncodedOAuthState {
   n: string; // sha256(cookieNonce)
   v: string; // PKCE codeVerifier
   r: 'customer' | 'manager';
+  m?: 'login' | 'register'; // auth intent
   u: string; // redirectUri
   o: string; // validated openerOrigin
   e: number; // expiresAt ms
@@ -268,7 +270,8 @@ export function resolveSafeOpenerOrigin(rawOrigin: string | undefined): string {
 
 export function createGoogleAuthUrl(
   role: 'customer' | 'manager' = 'customer',
-  openerOrigin?: string
+  openerOrigin?: string,
+  mode: 'login' | 'register' = 'login'
 ): {
   url: string;
   nonce: string;
@@ -278,6 +281,7 @@ export function createGoogleAuthUrl(
   const clientId = cleanEnvValue(process.env.GOOGLE_CLIENT_ID);
   const redirectUri = getGoogleRedirectUri();
   const safeOpenerOrigin = resolveSafeOpenerOrigin(openerOrigin);
+  const safeMode: 'login' | 'register' = mode === 'register' ? 'register' : 'login';
 
   const now = Date.now();
   for (const [jti, exp] of usedOAuthJtis.entries()) {
@@ -293,6 +297,7 @@ export function createGoogleAuthUrl(
     n: sha256Hex(nonce),
     v: codeVerifier,
     r: role,
+    m: safeMode,
     u: redirectUri,
     o: safeOpenerOrigin,
     e: now + OAUTH_STATE_TTL_MS,
@@ -346,6 +351,7 @@ export function consumeGoogleOAuthState(
     nonceHash: payload.n,
     codeVerifier: payload.v,
     role: payload.r,
+    mode: payload.m === 'register' ? 'register' : 'login',
     redirectUri: payload.u,
     openerOrigin: payload.o,
     expiresAt: payload.e,
