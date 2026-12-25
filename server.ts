@@ -1506,7 +1506,13 @@ export async function createApp(): Promise<express.Express> {
             }
           }
         }
-        db.carts[txn.customerId] = [];
+        const shouldClearCart = !groupTxns.some((gt) => {
+          const ord = db.orders.find((o) => o._id === gt.orderId);
+          return ord?.checkoutSource === 'buynow';
+        });
+        if (shouldClearCart) {
+          db.carts[txn.customerId] = [];
+        }
       } else if (mode === 'fail') {
         if (!wasAlreadyPaid) {
           txn.paymentStatus = 'Failed';
@@ -1539,7 +1545,8 @@ export async function createApp(): Promise<express.Express> {
   // Place Order & Initiate Payment (strictly server-calculated totals)
   app.post('/api/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
-    const { items, deliveryInfo, paymentMethod, couponCode } = req.body ?? {};
+    const { items, deliveryInfo, paymentMethod, couponCode, source } = req.body ?? {};
+    const checkoutSource: 'cart' | 'buynow' = source === 'buynow' ? 'buynow' : 'cart';
 
     if (!Array.isArray(items) || items.length === 0) {
       res.status(400).json({ message: 'Your cart is empty.' });
@@ -1679,6 +1686,7 @@ export async function createApp(): Promise<express.Express> {
         orderStatus: 'Pending',
         transactionId,
         gatewaySessionId: groupKey,
+        checkoutSource,
         deliveryInfo: {
           customerName,
           contactNumber,
@@ -1731,7 +1739,9 @@ export async function createApp(): Promise<express.Express> {
       if (coupon && createdOrders.some((o) => o.discountAmount > 0)) {
         coupon.usedCount += 1;
       }
-      db.carts[req.user!._id] = [];
+      if (checkoutSource !== 'buynow') {
+        db.carts[req.user!._id] = [];
+      }
       saveDb(db);
       notifyOrderPlaced(db, createdOrders);
 

@@ -150,6 +150,7 @@ export interface OrderRecord {
   deliveryInfo: DeliveryInfo;
   paidAt?: string;
   gatewaySessionId?: string;
+  checkoutSource?: 'cart' | 'buynow';
   createdAt: string;
   updatedAt: string;
 }
@@ -955,6 +956,7 @@ export interface DatabaseSchema {
   coupons: CouponRecord[];
   reviews: ReviewRecord[];
   wishlists: WishlistItem[];
+  notifications?: Record<string, NotificationRecord[]>;
 }
 
 const DATA_DIR = process.env.VERCEL
@@ -976,7 +978,74 @@ function daysAgoIso(days: number): string {
   return d.toISOString();
 }
 
+function hashSeedPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+interface DefaultStoreManagerSeed {
+  _id: string;
+  name: string;
+  email: string;
+  password: string;
+  storeId: string;
+  storeName: string;
+}
+
+const DEFAULT_STORE_MANAGERS: DefaultStoreManagerSeed[] = [
+  {
+    _id: 'user_store_meadowbrook',
+    name: 'Meadowbrook Farm Manager',
+    email: 'meadowbrook@greenbasket.app',
+    password: process.env.STORE_MEADOWBROOK_PASSWORD?.trim() || 'Meadow123!',
+    storeId: 'store_meadowbrook',
+    storeName: 'Meadowbrook Farm',
+  },
+  {
+    _id: 'user_store_valley',
+    name: 'Valley Creamery Manager',
+    email: 'valley@greenbasket.app',
+    password: process.env.STORE_VALLEY_PASSWORD?.trim() || 'Valley123!',
+    storeId: 'store_valley',
+    storeName: 'Valley Creamery & Bakery',
+  },
+  {
+    _id: 'user_store_harbor',
+    name: 'Harbor Pantry Manager',
+    email: 'harbor@greenbasket.app',
+    password: process.env.STORE_HARBOR_PASSWORD?.trim() || 'Harbor123!',
+    storeId: 'store_harbor',
+    storeName: 'Harbor Pantry & Organics',
+  },
+  {
+    _id: 'user_store_cedar',
+    name: 'Cedar Grove Manager',
+    email: 'cedar@greenbasket.app',
+    password: process.env.STORE_CEDAR_PASSWORD?.trim() || 'Cedar123!',
+    storeId: 'store_cedar',
+    storeName: 'Cedar Grove Roasters & Market',
+  },
+];
+
+function createDefaultStoreManagerUsers(nowIso: string): UserRecord[] {
+  return DEFAULT_STORE_MANAGERS.map((mgr) => ({
+    _id: mgr._id,
+    name: mgr.name,
+    email: mgr.email,
+    passwordHash: hashSeedPassword(mgr.password),
+    photoUrl: '',
+    role: 'manager',
+    storeId: mgr.storeId,
+    storeName: mgr.storeName,
+    isActive: true,
+    createdAt: nowIso,
+    lastLoginAt: nowIso,
+  }));
+}
+
 export function createInitialSeed(): DatabaseSchema {
+  const nowIso = new Date().toISOString();
   const stores: StoreRecord[] = [
     {
       _id: 'store_meadowbrook',
@@ -987,7 +1056,7 @@ export function createInitialSeed(): DatabaseSchema {
         'Certified organic produce, crisp greens, and orchard harvests delivered within hours of picking.',
       deliveryEta: '30–45 min',
       rating: 4.9,
-      managerId: 'user_mgr_meadowbrook',
+      managerId: 'user_store_meadowbrook',
       coverPhotoUrl: '/src/assets/images/hero_fresh_harvest_1797496521078.jpg',
       isActive: true,
     },
@@ -1000,7 +1069,7 @@ export function createInitialSeed(): DatabaseSchema {
         'Pasture-raised glass-bottle dairy, hearth-baked sourdough loaves, and cultured farmstead butter.',
       deliveryEta: '35–50 min',
       rating: 4.8,
-      managerId: 'user_mgr_valley',
+      managerId: 'user_store_valley',
       coverPhotoUrl: '/src/assets/images/hero_dairy_bakery_1797496520812.jpg',
       isActive: true,
     },
@@ -1013,7 +1082,7 @@ export function createInitialSeed(): DatabaseSchema {
         'Cold-pressed olive oils, raw wildflower honey, single-origin roasts, and coastal seafood.',
       deliveryEta: '40–55 min',
       rating: 4.85,
-      managerId: 'user_mgr_harbor',
+      managerId: 'user_store_harbor',
       coverPhotoUrl: '/src/assets/images/hero_pantry_express_1797496520263.jpg',
       isActive: true,
     },
@@ -1026,13 +1095,13 @@ export function createInitialSeed(): DatabaseSchema {
         'Small-batch matcha, cold-pressed juices, artisan dark chocolate, roasted nuts, and breakfast pantry goods.',
       deliveryEta: '25–40 min',
       rating: 4.92,
-      managerId: 'user_mgr_cedar',
+      managerId: 'user_store_cedar',
       coverPhotoUrl: '/src/assets/images/product_cold_pressed_juice_1797921301603.jpg',
       isActive: true,
     },
   ];
 
-  const users: UserRecord[] = [];
+  const users: UserRecord[] = createDefaultStoreManagerUsers(nowIso);
 
   const products: ProductRecord[] = [
     {
@@ -2112,6 +2181,43 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     }
   }
 
+  // Idempotently ensure the 4 partner stores have active manager accounts
+  const nowIso = new Date().toISOString();
+  for (const seedMgr of DEFAULT_STORE_MANAGERS) {
+    const store = schema.stores.find((s) => s._id === seedMgr.storeId);
+    if (!store) continue;
+    let existingMgr = schema.users.find(
+      (u) =>
+        u._id === seedMgr._id ||
+        u.email.toLowerCase() === seedMgr.email.toLowerCase()
+    );
+    if (!existingMgr) {
+      existingMgr = {
+        _id: seedMgr._id,
+        name: seedMgr.name,
+        email: seedMgr.email,
+        passwordHash: hashSeedPassword(seedMgr.password),
+        photoUrl: '',
+        role: 'manager',
+        storeId: store._id,
+        storeName: store.name,
+        isActive: true,
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+      schema.users.push(existingMgr);
+      mutated = true;
+    }
+    if (
+      !store.managerId ||
+      LEGACY_DEMO_USER_IDS.has(store.managerId) ||
+      !schema.users.some((u) => u._id === store.managerId)
+    ) {
+      store.managerId = existingMgr._id;
+      mutated = true;
+    }
+  }
+
   const repaired = syncDbIntegrity(schema);
   if (mutated || repaired) {
     saveDb(schema);
@@ -2267,6 +2373,28 @@ async function ensureNotificationIndex(): Promise<void> {
   }
 }
 
+function getLocalNotificationsBucket(userId: string): NotificationRecord[] {
+  const db = getDb();
+  if (!db.notifications) db.notifications = {};
+  const list = db.notifications[userId] || memoryNotifications.get(userId) || [];
+  db.notifications[userId] = list.slice(0, MAX_USER_NOTIFICATIONS);
+  return db.notifications[userId];
+}
+
+function saveLocalNotificationsBucket(userId: string, list: NotificationRecord[]): void {
+  const db = getDb();
+  if (!db.notifications) db.notifications = {};
+  const trimmed = list.slice(0, MAX_USER_NOTIFICATIONS);
+  if (trimmed.length > 0) {
+    db.notifications[userId] = trimmed;
+    memoryNotifications.set(userId, trimmed);
+  } else {
+    delete db.notifications[userId];
+    memoryNotifications.delete(userId);
+  }
+  persistLocalJson(db);
+}
+
 export async function getNotificationsForUser(userId: string): Promise<NotificationRecord[]> {
   if (!userId) return [];
   if (activeEngine === 'mongodb' && mongoDb) {
@@ -2279,10 +2407,10 @@ export async function getNotificationsForUser(userId: string): Promise<Notificat
         .limit(MAX_USER_NOTIFICATIONS)
         .toArray();
     } catch {
-      // Fall back to memory
+      // Fall back to local store
     }
   }
-  return (memoryNotifications.get(userId) || []).slice(0, MAX_USER_NOTIFICATIONS);
+  return getLocalNotificationsBucket(userId).slice(0, MAX_USER_NOTIFICATIONS);
 }
 
 export async function addNotificationForUser(
@@ -2321,13 +2449,13 @@ export async function addNotificationForUser(
       }
       return record;
     } catch {
-      // Fall back to memory
+      // Fall back to local store
     }
   }
 
-  const existing = memoryNotifications.get(userId) || [];
+  const existing = getLocalNotificationsBucket(userId);
   if (!existing.some((item) => item.id === record.id)) {
-    memoryNotifications.set(userId, [record, ...existing].slice(0, MAX_USER_NOTIFICATIONS));
+    saveLocalNotificationsBucket(userId, [record, ...existing]);
   }
   return record;
 }
@@ -2341,21 +2469,21 @@ export async function markNotificationRead(userId: string, id: string): Promise<
         .updateOne({ userId, id }, { $set: { read: true } });
       return result.matchedCount > 0;
     } catch {
-      // Fall back to memory
+      // Fall back to local store
     }
   }
-  const existing = memoryNotifications.get(userId) || [];
+  const existing = getLocalNotificationsBucket(userId);
   let updated = false;
-  memoryNotifications.set(
-    userId,
-    existing.map((item) => {
-      if (item.id === id) {
-        updated = true;
-        return { ...item, read: true };
-      }
-      return item;
-    })
-  );
+  const next = existing.map((item) => {
+    if (item.id === id) {
+      updated = true;
+      return { ...item, read: true };
+    }
+    return item;
+  });
+  if (updated) {
+    saveLocalNotificationsBucket(userId, next);
+  }
   return updated;
 }
 
@@ -2368,14 +2496,16 @@ export async function markAllNotificationsRead(userId: string): Promise<void> {
         .updateMany({ userId, read: false }, { $set: { read: true } });
       return;
     } catch {
-      // Fall back to memory
+      // Fall back to local store
     }
   }
-  const existing = memoryNotifications.get(userId) || [];
-  memoryNotifications.set(
-    userId,
-    existing.map((item) => ({ ...item, read: true }))
-  );
+  const existing = getLocalNotificationsBucket(userId);
+  if (existing.some((item) => !item.read)) {
+    saveLocalNotificationsBucket(
+      userId,
+      existing.map((item) => ({ ...item, read: true }))
+    );
+  }
 }
 
 export async function clearNotificationsForUser(userId: string): Promise<void> {
@@ -2385,8 +2515,8 @@ export async function clearNotificationsForUser(userId: string): Promise<void> {
       await mongoDb.collection<NotificationRecord>('notifications').deleteMany({ userId });
       return;
     } catch {
-      // Fall back to memory
+      // Fall back to local store
     }
   }
-  memoryNotifications.delete(userId);
+  saveLocalNotificationsBucket(userId, []);
 }
