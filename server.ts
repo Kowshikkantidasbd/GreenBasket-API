@@ -41,6 +41,7 @@ import {
   type AuthenticatedRequest,
 } from './auth.js';
 import {
+  addNotificationForUser,
   aggregateAdminOverviewMongo,
   aggregateManagerOverviewMongo,
   findUserByEmailFromMongo,
@@ -58,6 +59,7 @@ import {
   type OrderStatus,
   type PaymentMethod,
   type ProductRecord,
+  type PublicUser,
   type StoreRecord,
   type TransactionRecord,
   type UserRecord,
@@ -1335,6 +1337,125 @@ export async function createApp(): Promise<express.Express> {
   // Orders, Cash on Delivery & Stripe Checkout
   // -------------------------------------------------------------------------
 
+  // Helper: collect all Store Manager user IDs responsible for a given store
+  const getStoreManagerRecipientIds = (
+    db: ReturnType<typeof getDb>,
+    storeId: string
+  ): string[] => {
+    const recipients = new Set<string>();
+    const store = db.stores.find((s) => s._id === storeId);
+    if (store?.managerId) recipients.add(store.managerId);
+    for (const u of db.users) {
+      if (u.role === 'manager' && (u.storeId === storeId || (store?.managerId && u._id === store.managerId))) {
+        recipients.add(u._id);
+      }
+    }
+    return Array.from(recipients);
+  };
+
+  // Helper: persist order notifications for both the seller(s) and the customer
+  const notifyOrderPlaced = (db: ReturnType<typeof getDb>, orders: OrderRecord[]) => {
+    for (const order of orders) {
+      const itemsPreview = order.items
+        .map((item) => `${item.quantity}x ${item.name}`)
+        .join(', ');
+      const shortPreview =
+        itemsPreview.length > 70 ? `${itemsPreview.slice(0, 67)}...` : itemsPreview;
+
+      const sellerIds = getStoreManagerRecipientIds(db, order.storeId);
+      const sellerMsg = `New order #${order.orderNumber} from ${order.customerName} (${shortPreview}) · $${order.totalAmount.toFixed(2)}`;
+      for (const sellerId of sellerIds) {
+        if (sellerId === order.customerId) continue;
+        void addNotificationForUser(sellerId, {
+          id: `order-seller-${order._id}-${sellerId}`,
+          message: sellerMsg,
+          variant: 'info',
+        }).catch(() => {});
+      }
+
+      const buyerMsg = `Order #${order.orderNumber} placed with ${order.storeName} ($${order.totalAmount.toFixed(2)}). We'll notify you as the seller updates it.`;
+      void addNotificationForUser(order.customerId, {
+        id: `order-buyer-${order._id}`,
+        message: buyerMsg,
+        variant: 'success',
+      }).catch(() => {});
+    }
+  };
+
+  // Helper: resolve or auto-create a Store Manager's assigned store (resilient on cold starts)
+  const ensureManagerStore = async (
+    db: ReturnType<typeof getDb>,
+    authUser: PublicUser,
+    requestedStoreName?: string
+  ): Promise<{ store: StoreRecord; updatedUser?: UserRecord; mutated: boolean }> => {
+    const cleanRequested = String(requestedStoreName || '').trim();
+    const fallbackName =
+      cleanRequested ||
+      (authUser.storeName && authUser.storeName.trim() !== 'Assigned Store'
+        ? authUser.storeName.trim()
+        : `${authUser.name || 'Partner'}'s Store`);
+
+    let store =
+      (authUser.storeId ? db.stores.find((s) => s._id === authUser.storeId) : undefined) ||
+      db.stores.find((s) => s.managerId === authUser._id);
+    let mutated = false;
+
+    if (!store) {
+      const baseSlug =
+        fallbackName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'partner-store';
+      const uniqueSlug = db.stores.some((s) => s.slug === baseSlug)
+        ? `${baseSlug}-${Date.now().toString(36).slice(-4)}`
+        : baseSlug;
+
+      store = {
+        _id: authUser.storeId || generateId('store'),
+        name: fallbackName,
+        slug: uniqueSlug,
+        neighborhood: 'Local Partner Store',
+        description: 'Fresh neighborhood grocery partner on GreenBasket.',
+        deliveryEta: '35–50 min',
+        rating: 4.8,
+        managerId: authUser._id,
+        isActive: true,
+      };
+      db.stores.push(store);
+      mutated = true;
+    } else {
+      if (!store.managerId) {
+        store.managerId = authUser._id;
+        mutated = true;
+      }
+      if (cleanRequested.length >= 2 && cleanRequested !== store.name) {
+        store.name = cleanRequested;
+        for (const p of db.products) {
+          if (p.storeId === store._id) p.storeName = cleanRequested;
+        }
+        mutated = true;
+      }
+    }
+
+    let dbUser = db.users.find((u) => u._id === authUser._id);
+    if (!dbUser) {
+      dbUser = (await findUserByIdFromMongo(authUser._id)) ?? undefined;
+    }
+    let updatedUser: UserRecord | undefined;
+    if (dbUser && (dbUser.storeId !== store._id || dbUser.storeName !== store.name)) {
+      dbUser.storeId = store._id;
+      dbUser.storeName = store.name;
+      updatedUser = dbUser;
+      mutated = true;
+    }
+
+    if (mutated) {
+      await saveDbAndSync(db, { store, user: updatedUser });
+    }
+
+    return { store, updatedUser, mutated };
+  };
+
   // Atomically updates payment status, stock, coupon usage, and cart (safe to call twice).
   const finalizeTransactionGroup = (
     db: ReturnType<typeof getDb>,
@@ -1351,6 +1472,7 @@ export async function createApp(): Promise<express.Express> {
       ? db.transactions.filter((t) => t.gatewaySessionId === baseGroupId)
       : [primaryTxn];
     const nowIso = new Date().toISOString();
+    const newlyPaidOrders: OrderRecord[] = [];
 
     for (const txn of groupTxns) {
       const order = db.orders.find((o) => o._id === txn.orderId);
@@ -1369,6 +1491,7 @@ export async function createApp(): Promise<express.Express> {
               order.orderStatus = 'Confirmed';
             }
             order.updatedAt = nowIso;
+            newlyPaidOrders.push(order);
             for (const item of order.items) {
               const prod = db.products.find((p) => p._id === item.productId);
               if (prod) {
@@ -1406,6 +1529,9 @@ export async function createApp(): Promise<express.Express> {
     }
 
     saveDb(db);
+    if (newlyPaidOrders.length > 0) {
+      notifyOrderPlaced(db, newlyPaidOrders);
+    }
     const primaryOrder = db.orders.find((o) => o._id === primaryTxn.orderId) || null;
     return { primaryTxn, primaryOrder, groupTxns };
   };
@@ -1607,6 +1733,7 @@ export async function createApp(): Promise<express.Express> {
       }
       db.carts[req.user!._id] = [];
       saveDb(db);
+      notifyOrderPlaced(db, createdOrders);
 
       res.status(201).json({
         orders: createdOrders,
@@ -1764,6 +1891,14 @@ export async function createApp(): Promise<express.Express> {
       if (prod) prod.stock += item.quantity;
     }
     saveDb(db);
+    for (const sellerId of getStoreManagerRecipientIds(db, order.storeId)) {
+      if (sellerId === order.customerId) continue;
+      void addNotificationForUser(sellerId, {
+        id: `order-cancel-${order._id}-${sellerId}`,
+        message: `Order #${order.orderNumber} was cancelled by ${order.customerName}.`,
+        variant: 'info',
+      }).catch(() => {});
+    }
     res.json({ order });
   });
 
@@ -1816,11 +1951,8 @@ export async function createApp(): Promise<express.Express> {
     requireRole('manager'),
     async (req: AuthenticatedRequest, res) => {
       const db = getDb();
-      const storeId = req.user!.storeId;
-      if (!storeId) {
-        res.status(400).json({ message: 'No store assigned to this manager account.' });
-        return;
-      }
+      const { store } = await ensureManagerStore(db, req.user!);
+      const storeId = store._id;
       const mongoOverview = await aggregateManagerOverviewMongo(storeId).catch(() => null);
       const overview =
         mongoOverview ??
@@ -1835,7 +1967,6 @@ export async function createApp(): Promise<express.Express> {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const salesChart = aggregateSalesTrend(db.orders, storeId);
       const categoryChart = aggregateCategoryBreakdown(products);
-      const store = db.stores.find((s) => s._id === storeId) || null;
       res.json({ overview, products, orders, salesChart, categoryChart, store });
     }
   );
@@ -1844,17 +1975,12 @@ export async function createApp(): Promise<express.Express> {
     '/api/manager/products',
     requireAuth,
     requireRole('manager'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const db = getDb();
-      const storeId = req.user!.storeId;
-      const store = db.stores.find((s) => s._id === storeId);
-      if (!store) {
-        res.status(400).json({ message: 'Assigned store not found.' });
-        return;
-      }
-      const { name, category, description, unit, regularPrice, discountedPrice, stock, imageUrl } =
+      const { name, storeName, category, description, unit, regularPrice, discountedPrice, stock, imageUrl } =
         req.body ?? {};
       const cleanName = String(name || '').trim();
+      const cleanStoreName = typeof storeName === 'string' ? storeName.trim() : '';
       const cleanCat = String(category || '').trim();
       const cleanDesc = String(description || '').trim();
       const cleanUnit = String(unit || '').trim();
@@ -1870,10 +1996,16 @@ export async function createApp(): Promise<express.Express> {
         res.status(400).json({ message: 'Please provide valid product name, category, description, unit, and price.' });
         return;
       }
+      if (disc !== null && (Number.isNaN(disc) || disc <= 0 || disc >= price)) {
+        res.status(400).json({ message: 'Discounted price must be lower than the regular price.' });
+        return;
+      }
       if (!isSafeHttpUrl(cleanImg)) {
         res.status(400).json({ message: 'Image URL must be a relative path or http(s) URL.' });
         return;
       }
+
+      const { store, updatedUser } = await ensureManagerStore(db, req.user!, cleanStoreName || undefined);
 
       const product: ProductRecord = {
         _id: generateId('prod'),
@@ -1882,7 +2014,7 @@ export async function createApp(): Promise<express.Express> {
         description: cleanDesc,
         unit: cleanUnit,
         regularPrice: Math.round(price * 100) / 100,
-        discountedPrice: disc && disc > 0 && disc < price ? Math.round(disc * 100) / 100 : null,
+        discountedPrice: disc !== null ? Math.round(disc * 100) / 100 : null,
         stock: stockNum,
         storeId: store._id,
         storeName: store.name,
@@ -1892,7 +2024,18 @@ export async function createApp(): Promise<express.Express> {
       };
       db.products.unshift(product);
       saveDb(db);
-      res.status(201).json({ product });
+
+      let publicUser: PublicUser | undefined;
+      let refreshedToken: string | undefined;
+      if (updatedUser || req.user!.storeId !== store._id || req.user!.storeName !== store.name) {
+        publicUser = updatedUser
+          ? toPublicUser(updatedUser)
+          : { ...req.user!, storeId: store._id, storeName: store.name };
+        refreshedToken = signAuthToken(publicUser);
+        setSessionCookie(res, refreshedToken, req);
+      }
+
+      res.status(201).json({ product, store, user: publicUser, token: refreshedToken });
     }
   );
 
@@ -1900,10 +2043,11 @@ export async function createApp(): Promise<express.Express> {
     '/api/manager/products/:id',
     requireAuth,
     requireRole('manager'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const db = getDb();
+      const { store } = await ensureManagerStore(db, req.user!);
       const product = db.products.find(
-        (p) => p._id === req.params.id && p.storeId === req.user!.storeId
+        (p) => p._id === req.params.id && p.storeId === store._id
       );
       if (!product) {
         res.status(404).json({ message: 'Product not found in your assigned store.' });
@@ -1939,10 +2083,11 @@ export async function createApp(): Promise<express.Express> {
     '/api/manager/products/:id',
     requireAuth,
     requireRole('manager'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const db = getDb();
+      const { store } = await ensureManagerStore(db, req.user!);
       const idx = db.products.findIndex(
-        (p) => p._id === req.params.id && p.storeId === req.user!.storeId
+        (p) => p._id === req.params.id && p.storeId === store._id
       );
       if (idx < 0) {
         res.status(404).json({ message: 'Product not found in your assigned store.' });
@@ -1958,10 +2103,11 @@ export async function createApp(): Promise<express.Express> {
     '/api/manager/orders/:id/status',
     requireAuth,
     requireRole('manager'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const db = getDb();
+      const { store } = await ensureManagerStore(db, req.user!);
       const order = db.orders.find(
-        (o) => o._id === req.params.id && o.storeId === req.user!.storeId
+        (o) => o._id === req.params.id && o.storeId === store._id
       );
       if (!order) {
         res.status(404).json({ message: 'Order not found for your store.' });
@@ -1989,6 +2135,13 @@ export async function createApp(): Promise<express.Express> {
       }
       order.updatedAt = new Date().toISOString();
       saveDb(db);
+
+      void addNotificationForUser(order.customerId, {
+        id: `order-status-${order._id}-${Date.now()}`,
+        message: `Order #${order.orderNumber} from ${order.storeName} is now ${nextStatus}.`,
+        variant: nextStatus === 'Delivered' ? 'success' : nextStatus === 'Cancelled' ? 'error' : 'info',
+      }).catch(() => {});
+
       res.json({ order });
     }
   );
