@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 350" width="100%" height="auto" role="img" aria-label="GreenBasket Backend 3D Capability Matrix">
+  <defs>
+    <linearGradient id="bbBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#020914" />
+      <stop offset="100%" stop-color="#051f1b" />
+    </linearGradient>
+    <linearGradient id="bbC1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#4c1d95" stop-opacity="0.72" />
+    </linearGradient>
+    <linearGradient id="bbC2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#0c4a6e" stop-opacity="0.72" />
+    </linearGradient>
+    <linearGradient id="bbC3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#064e3b" stop-opacity="0.72" />
+    </linearGradient>
+    <linearGradient id="bbC4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#78350f" stop-opacity="0.72" />
+    </linearGradient>
+    <filter id="bbShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#000000" flood-opacity="0.65" />
+    </filter>
+  </defs>
+
+  <rect width="1160" height="350" rx="24" fill="url(#bbBg)" stroke="#22d3ee" stroke-opacity="0.28" stroke-width="1.5" />
+  <text x="38" y="42" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="800" letter-spacing="1" fill="#67e8f9">3D SERVER CAPABILITIES • WHAT RUNS UNDER THE HOOD</text>
+
+  <!-- Card 1 -->
+  <g transform="translate(38, 68)" filter="url(#bbShadow)">
+    <rect x="8" y="10" width="250" height="240" rx="20" fill="#130826" />
+    <rect x="0" y="0" width="250" height="240" rx="20" fill="url(#bbC1)" stroke="#a78bfa" stroke-width="1.5" />
+    <polygon points="44,24 68,38 44,52 20,38" fill="#ddd6fe" />
+    <polygon points="20,38 44,52 44,74 20,60" fill="#7c3aed" />
+    <polygon points="68,38 44,52 44,74 68,60" fill="#4c1d95" />
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="800" fill="#ffffff">AI Cascade &amp; SSE</text>
+    <text x="20" y="128" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• Groq -&gt; Gemini 3.5 -&gt; Grok</text>
+    <text x="20" y="150" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• Native :streamGenerateContent</text>
+    <text x="20" y="172" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• Thought filter + 30s query cache</text>
+    <rect x="20" y="196" width="210" height="24" rx="8" fill="#2e1065" />
+    <text x="125" y="212" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#ddd6fe">POST &amp; GET /api/ai/assistant</text>
+  </g>
+
+  <!-- Card 2 -->
+  <g transform="translate(314, 68)" filter="url(#bbShadow)">
+    <rect x="8" y="10" width="250" height="240" rx="20" fill="#03121e" />
+    <rect x="0" y="0" width="250" height="240" rx="20" fill="url(#bbC2)" stroke="#38bdf8" stroke-width="1.5" />
+    <polygon points="44,24 68,38 44,52 20,38" fill="#bae6fd" />
+    <polygon points="20,38 44,52 44,74 20,60" fill="#0284c7" />
+    <polygon points="68,38 44,52 44,74 68,60" fill="#0c4a6e" />
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="800" fill="#ffffff">Zero-Trust Auth &amp; RBAC</text>
+    <text x="20" y="128" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• Google OAuth login/register mode</text>
+    <text x="20" y="150" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• scrypt hashing &amp; JWT cookies</text>
+    <text x="20" y="172" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• Cold-start JWT session recovery</text>
+    <rect x="20" y="196" width="210" height="24" rx="8" fill="#082f49" />
+    <text x="125" y="212" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#7dd3fc">auth.ts • requireRole()</text>
+  </g>
+
+  <!-- Card 3 -->
+  <g transform="translate(590, 68)" filter="url(#bbShadow)">
+    <rect x="8" y="10" width="250" height="240" rx="20" fill="#01120b" />
+    <rect x="0" y="0" width="250" height="240" rx="20" fill="url(#bbC3)" stroke="#34d399" stroke-width="1.5" />
+    <polygon points="44,24 68,38 44,52 20,38" fill="#a7f3d0" />
+    <polygon points="20,38 44,52 44,74 20,60" fill="#059669" />
+    <polygon points="68,38 44,52 44,74 68,60" fill="#064e3b" />
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="800" fill="#ffffff">Hybrid MongoDB Sync</text>
+    <text x="20" y="128" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• Atlas KPI aggregation pipelines</text>
+    <text x="20" y="150" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• Resilient local JSON fallback</text>
+    <text x="20" y="172" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• 4 store seeds &amp; alert buckets</text>
+    <rect x="20" y="196" width="210" height="24" rx="8" fill="#022c22" />
+    <text x="125" y="212" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#6ee7b7">db.ts • data/greenbasket.json</text>
+  </g>
+
+  <!-- Card 4 -->
+  <g transform="translate(866, 68)" filter="url(#bbShadow)">
+    <rect x="8" y="10" width="256" height="240" rx="20" fill="#1b0e04" />
+    <rect x="0" y="0" width="256" height="240" rx="20" fill="url(#bbC4)" stroke="#fbbf24" stroke-width="1.5" />
+    <polygon points="44,24 68,38 44,52 20,38" fill="#fef08a" />
+    <polygon points="20,38 44,52 44,74 20,60" fill="#d97706" />
+    <polygon points="68,38 44,52 44,74 68,60" fill="#78350f" />
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="800" fill="#ffffff">Stripe, ImgBB &amp; Tests</text>
+    <text x="20" y="128" font-family="Segoe UI, sans-serif" font-size="12" fill="#fef3c7">• Server-verified cart &amp; Buy Now</text>
+    <text x="20" y="150" font-family="Segoe UI, sans-serif" font-size="12" fill="#fef3c7">• Magic-byte image uploads</text>
+    <text x="20" y="172" font-family="Segoe UI, sans-serif" font-size="12" fill="#fef3c7">• 15/15 automated unit tests</text>
+    <rect x="20" y="196" width="216" height="24" rx="8" fill="#451a03" />
+    <text x="128" y="212" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#fde68a">services.ts • pricing.ts • proxy.ts</text>
+  </g>
+</svg>

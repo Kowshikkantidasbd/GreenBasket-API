@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 150" width="100%" height="auto" role="img" aria-label="GreenBasket API 3D Horizon Footer">
+  <defs>
+    <linearGradient id="bFootBg" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#020812" />
+      <stop offset="50%" stop-color="#062c2b" />
+      <stop offset="100%" stop-color="#020812" />
+    </linearGradient>
+    <linearGradient id="bWave" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.16" />
+      <stop offset="50%" stop-color="#34d399" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.24" />
+    </linearGradient>
+  </defs>
+  <rect width="1160" height="150" rx="22" fill="url(#bFootBg)" stroke="#22d3ee" stroke-opacity="0.3" stroke-width="1.5" />
+  <path d="M0 110 Q 290 68, 580 105 T 1160 95 L 1160 150 L 0 150 Z" fill="url(#bWave)" fill-opacity="0.32" />
+  <text x="580" y="62" text-anchor="middle" font-family="Georgia, serif" font-size="24" font-weight="700" fill="#ffffff">Green<tspan fill="#34d399">Basket</tspan> <tspan fill="#38bdf8">API</tspan> Engine</text>
+  <text x="580" y="92" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#cffafe">Express + MongoDB 7 + BetterAuth + Gemini 3.5 Flash Lite SSE + Stripe + ImgBB</text>
+</svg>

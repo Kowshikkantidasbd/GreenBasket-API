@@ -1,150 +1,190 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="100%" height="auto" role="img" aria-label="GreenBasket API Backend Server 3D Showcase">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" width="100%" height="auto" role="img" aria-label="GreenBasket API 3D Isometric Server Engine">
   <defs>
-    <linearGradient id="apiBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#020912" />
-      <stop offset="50%" stop-color="#05211b" />
-      <stop offset="100%" stop-color="#04121d" />
+    <linearGradient id="bBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#020812" />
+      <stop offset="50%" stop-color="#041e1b" />
+      <stop offset="100%" stop-color="#03111d" />
     </linearGradient>
-    <radialGradient id="cyanGlow" cx="76%" cy="46%" r="48%">
-      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.32" />
-      <stop offset="55%" stop-color="#10b981" stop-opacity="0.14" />
-      <stop offset="100%" stop-color="#020912" stop-opacity="0" />
+    <radialGradient id="bAura1" cx="76%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.38" />
+      <stop offset="48%" stop-color="#10b981" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#020812" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="apiGlass" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.13" />
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.04" />
+    <radialGradient id="bAura2" cx="20%" cy="76%" r="36%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#020812" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="bGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16" />
+      <stop offset="50%" stop-color="#22d3ee" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#083344" stop-opacity="0.24" />
     </linearGradient>
-    <linearGradient id="slabTop1" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34d399" />
+    <linearGradient id="bBevel" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.72" />
+      <stop offset="50%" stop-color="#34d399" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.52" />
+    </linearGradient>
+    <linearGradient id="bShimmer" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="50%" stop-color="#67e8f9" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="sTop1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7" />
       <stop offset="100%" stop-color="#059669" />
     </linearGradient>
-    <linearGradient id="slabTop2" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
+    <linearGradient id="sTop2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc" />
       <stop offset="100%" stop-color="#0284c7" />
     </linearGradient>
-    <linearGradient id="slabTop3" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#a78bfa" />
+    <linearGradient id="sTop3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ddd6fe" />
       <stop offset="100%" stop-color="#7c3aed" />
     </linearGradient>
-    <linearGradient id="slabTop4" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fbbf24" />
+    <linearGradient id="sTop4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde68a" />
       <stop offset="100%" stop-color="#d97706" />
     </linearGradient>
-    <filter id="apiShadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#000000" flood-opacity="0.6" />
+    <filter id="bShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="22" stdDeviation="18" flood-color="#000000" flood-opacity="0.72" />
     </filter>
-    <filter id="pulseGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="0" stdDeviation="8" flood-color="#22d3ee" flood-opacity="0.6" />
+    <filter id="bNeon" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="9" flood-color="#22d3ee" flood-opacity="0.8" />
     </filter>
-    <clipPath id="apiClip">
-      <rect x="0" y="0" width="1200" height="430" rx="26" />
+    <clipPath id="bClip">
+      <rect x="0" y="0" width="1200" height="470" rx="28" />
     </clipPath>
   </defs>
 
-  <g clip-path="url(#apiClip)">
-    <rect width="1200" height="430" fill="url(#apiBg)" />
-    <rect width="1200" height="430" fill="url(#cyanGlow)" />
+  <g clip-path="url(#bClip)">
+    <rect width="1200" height="470" fill="url(#bBg)" />
+    <rect width="1200" height="470" fill="url(#bAura1)" />
+    <rect width="1200" height="470" fill="url(#bAura2)" />
 
-    <!-- 3D Coordinate Grid Floor -->
-    <g stroke="#22d3ee" stroke-opacity="0.11" stroke-width="1">
-      <line x1="0" y1="362" x2="1200" y2="362" />
-      <line x1="0" y1="386" x2="1200" y2="386" />
-      <line x1="0" y1="412" x2="1200" y2="412" />
-      <line x1="600" y1="320" x2="100" y2="430" />
-      <line x1="600" y1="320" x2="310" y2="430" />
-      <line x1="600" y1="320" x2="500" y2="430" />
-      <line x1="600" y1="320" x2="700" y2="430" />
-      <line x1="600" y1="320" x2="890" y2="430" />
-      <line x1="600" y1="320" x2="1100" y2="430" />
+    <ellipse cx="600" cy="350" rx="580" ry="24" fill="#22d3ee" fill-opacity="0.14" />
+
+    <!-- 3D Perspective Grid -->
+    <g stroke="#22d3ee" stroke-opacity="0.16" stroke-width="1">
+      <line x1="0" y1="360" x2="1200" y2="360" />
+      <line x1="0" y1="382" x2="1200" y2="382" />
+      <line x1="0" y1="408" x2="1200" y2="408" />
+      <line x1="0" y1="438" x2="1200" y2="438" />
+      <line x1="600" y1="340" x2="20" y2="470" />
+      <line x1="600" y1="340" x2="210" y2="470" />
+      <line x1="600" y1="340" x2="390" y2="470" />
+      <line x1="600" y1="340" x2="520" y2="470" />
+      <line x1="600" y1="340" x2="680" y2="470" />
+      <line x1="600" y1="340" x2="810" y2="470" />
+      <line x1="600" y1="340" x2="990" y2="470" />
+      <line x1="600" y1="340" x2="1180" y2="470" />
     </g>
 
-    <rect x="1.5" y="1.5" width="1197" height="427" rx="25" fill="none" stroke="#22d3ee" stroke-opacity="0.28" stroke-width="2" />
+    <!-- Orbital Telemetry Ring -->
+    <ellipse cx="905" cy="232" rx="245" ry="92" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5" transform="rotate(-12 905 232)" />
+    <ellipse cx="905" cy="232" rx="210" ry="70" fill="none" stroke="#a78bfa" stroke-opacity="0.22" stroke-width="1.2" stroke-dasharray="7 7" transform="rotate(9 905 232)" />
 
-    <!-- Left 3D Extruded API Info Card -->
-    <rect x="52" y="58" width="560" height="314" rx="24" fill="#01070d" fill-opacity="0.72" />
-    <rect x="46" y="48" width="560" height="314" rx="24" fill="url(#apiGlass)" stroke="#67e8f9" stroke-opacity="0.32" stroke-width="1.5" filter="url(#apiShadow)" />
+    <rect x="2" y="2" width="1196" height="466" rx="27" fill="none" stroke="url(#bBevel)" stroke-width="2" />
 
-    <rect x="76" y="76" width="320" height="30" rx="15" fill="#083344" stroke="#22d3ee" stroke-opacity="0.55" />
-    <circle cx="94" cy="91" r="5" fill="#34d399" filter="url(#pulseGlow)">
-      <animate attributeName="opacity" values="1;0.4;1" dur="2s" repeatCount="indefinite" />
+    <!-- LEFT: 3D Extruded Glass API Slab -->
+    <g filter="url(#bShadow)">
+      <rect x="58" y="64" width="564" height="342" rx="26" fill="#010912" stroke="#0e7490" stroke-width="1.5" />
+      <rect x="51" y="57" width="564" height="342" rx="26" fill="#041925" />
+      <rect x="44" y="48" width="564" height="342" rx="26" fill="url(#bGlass)" stroke="url(#bBevel)" stroke-width="2" />
+      <line x1="72" y1="50" x2="580" y2="50" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1.5" />
+      <rect x="-180" y="48" width="160" height="342" fill="url(#bShimmer)" transform="skewX(-18)">
+        <animate attributeName="x" values="-220;780" dur="5.8s" repeatCount="indefinite" />
+      </rect>
+    </g>
+
+    <rect x="76" y="76" width="336" height="32" rx="16" fill="#041926" />
+    <rect x="74" y="73" width="336" height="32" rx="16" fill="#083344" stroke="#22d3ee" stroke-opacity="0.7" stroke-width="1.2" />
+    <circle cx="94" cy="89" r="5.5" fill="#34d399" filter="url(#bNeon)">
+      <animate attributeName="r" values="4.5;6;4.5" dur="2s" repeatCount="indefinite" />
     </circle>
-    <text x="108" y="95" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#cffafe">BACKEND API ENGINE • VERCEL SERVERLESS</text>
+    <text x="110" y="93" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.3" fill="#cffafe">SERVERLESS NODE API • LIVE ON VERCEL</text>
 
-    <text x="76" y="154" font-family="Georgia, 'Times New Roman', serif" font-size="48" font-weight="700" fill="#01121a" transform="translate(3,4)">GreenBasket API</text>
-    <text x="76" y="154" font-family="Georgia, 'Times New Roman', serif" font-size="48" font-weight="700" fill="#ffffff">Green<tspan fill="#34d399">Basket</tspan> <tspan fill="#38bdf8">API</tspan></text>
+    <!-- 3D Extruded Typography -->
+    <text x="74" y="158" font-family="Georgia, 'Times New Roman', serif" font-size="50" font-weight="700" fill="#010e17" transform="translate(4,5)">GreenBasket API</text>
+    <text x="74" y="158" font-family="Georgia, 'Times New Roman', serif" font-size="50" font-weight="700" fill="#063144" transform="translate(2,2.5)">GreenBasket API</text>
+    <text x="74" y="158" font-family="Georgia, 'Times New Roman', serif" font-size="50" font-weight="700" fill="#ffffff">Green<tspan fill="#34d399">Basket</tspan> <tspan fill="#38bdf8">API</tspan></text>
 
-    <text x="76" y="189" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="17" font-weight="500" fill="#e0f2fe">Express + TypeScript + MongoDB + Multi-Provider AI</text>
-    <text x="76" y="216" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13.5" fill="#9ca3af">RBAC REST API, BetterAuth &amp; Google OAuth PKCE, cold-start JWT</text>
-    <text x="76" y="236" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13.5" fill="#9ca3af">recovery, Stripe Checkout, ImgBB uploads &amp; Gemini 3.5 SSE.</text>
+    <text x="74" y="194" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="17" font-weight="600" fill="#e0f2fe">Express + TypeScript + MongoDB + Multi-Provider AI</text>
+    <text x="74" y="222" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13.5" fill="#9ca3af">RBAC isolation, BetterAuth + Google OAuth PKCE, cold-start JWT</text>
+    <text x="74" y="242" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13.5" fill="#9ca3af">recovery, Stripe Checkout, ImgBB uploads &amp; Gemini 3.5 SSE stream.</text>
 
-    <!-- 3D Extruded Backend Stack Pills -->
-    <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="700">
-      <rect x="78" y="268" width="96" height="32" rx="10" fill="#021822" />
-      <rect x="76" y="264" width="96" height="32" rx="10" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-opacity="0.6" />
-      <text x="124" y="284" text-anchor="middle" fill="#ecfdf5">Express 4</text>
+    <!-- Raised 3D Keycap Pills -->
+    <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" font-weight="800">
+      <rect x="76" y="274" width="102" height="36" rx="11" fill="#022c22" />
+      <rect x="74" y="269" width="102" height="36" rx="11" fill="#10b981" fill-opacity="0.28" stroke="#6ee7b7" stroke-width="1.2" />
+      <text x="125" y="291" text-anchor="middle" fill="#ffffff">Express 4</text>
 
-      <rect x="182" y="268" width="106" height="32" rx="10" fill="#021822" />
-      <rect x="180" y="264" width="106" height="32" rx="10" fill="#22c55e" fill-opacity="0.2" stroke="#4ade80" stroke-opacity="0.6" />
-      <text x="233" y="284" text-anchor="middle" fill="#dcfce7">MongoDB 7</text>
+      <rect x="186" y="274" width="108" height="36" rx="11" fill="#052e16" />
+      <rect x="184" y="269" width="108" height="36" rx="11" fill="#22c55e" fill-opacity="0.28" stroke="#86efac" stroke-width="1.2" />
+      <text x="238" y="291" text-anchor="middle" fill="#ffffff">MongoDB 7</text>
 
-      <rect x="296" y="268" width="112" height="32" rx="10" fill="#021822" />
-      <rect x="294" y="264" width="112" height="32" rx="10" fill="#0ea5e9" fill-opacity="0.22" stroke="#38bdf8" stroke-opacity="0.6" />
-      <text x="350" y="284" text-anchor="middle" fill="#e0f2fe">BetterAuth</text>
+      <rect x="302" y="274" width="112" height="36" rx="11" fill="#082f49" />
+      <rect x="300" y="269" width="112" height="36" rx="11" fill="#0ea5e9" fill-opacity="0.28" stroke="#7dd3fc" stroke-width="1.2" />
+      <text x="356" y="291" text-anchor="middle" fill="#ffffff">BetterAuth</text>
 
-      <rect x="416" y="268" width="144" height="32" rx="10" fill="#021822" />
-      <rect x="414" y="264" width="144" height="32" rx="10" fill="#8b5cf6" fill-opacity="0.24" stroke="#a78bfa" stroke-opacity="0.65" />
-      <text x="486" y="284" text-anchor="middle" fill="#ede9fe">Gemini &amp; Groq AI</text>
+      <rect x="422" y="274" width="146" height="36" rx="11" fill="#2e1065" />
+      <rect x="420" y="269" width="146" height="36" rx="11" fill="#8b5cf6" fill-opacity="0.3" stroke="#ddd6fe" stroke-width="1.2" />
+      <text x="493" y="291" text-anchor="middle" fill="#ffffff">Gemini &amp; Groq AI</text>
     </g>
 
-    <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" fill="#a7f3d0">
-      <text x="76" y="334">40+ REST &amp; Proxy Endpoints</text>
-      <text x="252" y="334">•</text>
-      <text x="268" y="334">Stripe + ImgBB</text>
-      <text x="372" y="334">•</text>
-      <text x="388" y="334">15/15 Unit Tests</text>
-    </g>
+    <rect x="74" y="324" width="494" height="42" rx="12" fill="#031420" fill-opacity="0.78" stroke="#22d3ee" stroke-opacity="0.3" />
+    <text x="94" y="349" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#67e8f9">40+ REST &amp; Proxy Routes  •  Stripe  •  ImgBB  •  15/15 Tests</text>
 
-    <!-- Right Side: 3D Isometric Stacked Server Architecture -->
-    <g transform="translate(690, 42)">
-      <!-- Vertical Data Stream Spine -->
-      <line x1="210" y1="54" x2="210" y2="305" stroke="#22d3ee" stroke-opacity="0.45" stroke-width="3" stroke-dasharray="6 6" />
+    <!-- RIGHT: 3D Isometric Layered Server Tower -->
+    <g transform="translate(682, 34)">
+      <!-- Glowing Data Spine + Animated Packets -->
+      <line x1="212" y1="54" x2="212" y2="338" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="3.5" stroke-dasharray="6 6" />
+      <circle cx="212" cy="60" r="5" fill="#67e8f9" filter="url(#bNeon)">
+        <animate attributeName="cy" values="60;330;60" dur="2.8s" repeatCount="indefinite" />
+      </circle>
 
-      <!-- Layer 1 (Top): API Gateway + Proxy -->
-      <g transform="translate(36, 18)" filter="url(#apiShadow)">
-        <animateTransform attributeName="transform" type="translate" values="36,18; 36,12; 36,18" dur="4.2s" repeatCount="indefinite" />
-        <!-- Isometric Slab -->
-        <polygon points="174,0 348,46 174,92 0,46" fill="url(#slabTop1)" fill-opacity="0.92" stroke="#a7f3d0" stroke-width="1.5" />
-        <polygon points="0,46 174,92 174,114 0,68" fill="#047857" />
-        <polygon points="348,46 174,92 174,114 348,68" fill="#064e3b" />
-        <text x="174" y="42" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#022c22">REST &amp; Proxy Gateway</text>
-        <text x="174" y="59" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#064e3b">server.ts • proxy.ts • CORS</text>
+      <!-- Floating 3D Mini Cube Top Right -->
+      <g transform="translate(410, 14)">
+        <animateTransform attributeName="transform" type="translate" values="410,14; 410,4; 410,14" dur="3.8s" repeatCount="indefinite" />
+        <polygon points="24,0 48,14 24,28 0,14" fill="#67e8f9" />
+        <polygon points="0,14 24,28 24,56 0,42" fill="#0284c7" />
+        <polygon points="48,14 24,28 24,56 48,42" fill="#082f49" />
       </g>
 
-      <!-- Layer 2: Auth & RBAC -->
-      <g transform="translate(36, 98)" filter="url(#apiShadow)">
-        <polygon points="174,0 348,46 174,92 0,46" fill="url(#slabTop2)" fill-opacity="0.9" stroke="#bae6fd" stroke-width="1.5" />
-        <polygon points="0,46 174,92 174,114 0,68" fill="#0369a1" />
-        <polygon points="348,46 174,92 174,114 348,68" fill="#0c4a6e" />
-        <text x="174" y="42" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#082f49">Auth, OAuth PKCE &amp; RBAC</text>
-        <text x="174" y="59" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#0c4a6e">BetterAuth • JWT • Cold Recovery</text>
+      <!-- Tier 1: REST & Proxy Gateway -->
+      <g transform="translate(36, 22)" filter="url(#bShadow)">
+        <animateTransform attributeName="transform" type="translate" values="36,22; 36,14; 36,22" dur="4s" repeatCount="indefinite" />
+        <polygon points="176,0 352,48 176,96 0,48" fill="url(#sTop1)" stroke="#ecfdf5" stroke-width="1.6" />
+        <polygon points="0,48 176,96 176,120 0,72" fill="#059669" />
+        <polygon points="352,48 176,96 176,120 352,72" fill="#064e3b" />
+        <text x="176" y="43" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" font-weight="800" fill="#022c22">REST &amp; Proxy Gateway</text>
+        <text x="176" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#064e3b">server.ts • proxy.ts • CORS</text>
       </g>
 
-      <!-- Layer 3: AI & Services -->
-      <g transform="translate(36, 178)" filter="url(#apiShadow)">
-        <polygon points="174,0 348,46 174,92 0,46" fill="url(#slabTop3)" fill-opacity="0.92" stroke="#ddd6fe" stroke-width="1.5" />
-        <polygon points="0,46 174,92 174,114 0,68" fill="#6d28d9" />
-        <polygon points="348,46 174,92 174,114 348,68" fill="#4c1d95" />
-        <text x="174" y="42" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#1e1b4b">AI SSE, Stripe &amp; ImgBB</text>
-        <text x="174" y="59" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#2e1065">Groq -&gt; Gemini 3.5 -&gt; Grok</text>
+      <!-- Tier 2: Auth & Cold Recovery -->
+      <g transform="translate(36, 108)" filter="url(#bShadow)">
+        <polygon points="176,0 352,48 176,96 0,48" fill="url(#sTop2)" stroke="#e0f2fe" stroke-width="1.6" />
+        <polygon points="0,48 176,96 176,120 0,72" fill="#0284c7" />
+        <polygon points="352,48 176,96 176,120 352,72" fill="#0c4a6e" />
+        <text x="176" y="43" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" font-weight="800" fill="#082f49">BetterAuth &amp; OAuth PKCE</text>
+        <text x="176" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#0c4a6e">auth.ts • JWT Recovery • RBAC</text>
       </g>
 
-      <!-- Layer 4 (Bottom): Persistence -->
-      <g transform="translate(36, 258)" filter="url(#apiShadow)">
-        <polygon points="174,0 348,46 174,92 0,46" fill="url(#slabTop4)" fill-opacity="0.94" stroke="#fef3c7" stroke-width="1.5" />
-        <polygon points="0,46 174,92 174,114 0,68" fill="#b45309" />
-        <polygon points="348,46 174,92 174,114 348,68" fill="#78350f" />
-        <text x="174" y="42" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="800" fill="#451a03">MongoDB Atlas + JSON Sync</text>
-        <text x="174" y="59" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#78350f">db.ts • Aggregations • Fallback</text>
+      <!-- Tier 3: AI SSE, Stripe & ImgBB -->
+      <g transform="translate(36, 194)" filter="url(#bShadow)">
+        <polygon points="176,0 352,48 176,96 0,48" fill="url(#sTop3)" stroke="#ede9fe" stroke-width="1.6" />
+        <polygon points="0,48 176,96 176,120 0,72" fill="#7c3aed" />
+        <polygon points="352,48 176,96 176,120 352,72" fill="#4c1d95" />
+        <text x="176" y="43" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" font-weight="800" fill="#1e1b4b">AI SSE, Stripe &amp; ImgBB</text>
+        <text x="176" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#2e1065">Groq -&gt; Gemini 3.5 -&gt; Grok</text>
+      </g>
+
+      <!-- Tier 4: MongoDB + Local JSON -->
+      <g transform="translate(36, 280)" filter="url(#bShadow)">
+        <polygon points="176,0 352,48 176,96 0,48" fill="url(#sTop4)" stroke="#fef3c7" stroke-width="1.6" />
+        <polygon points="0,48 176,96 176,120 0,72" fill="#d97706" />
+        <polygon points="352,48 176,96 176,120 352,72" fill="#78350f" />
+        <text x="176" y="43" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" font-weight="800" fill="#451a03">MongoDB 7 + JSON Sync</text>
+        <text x="176" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#78350f">db.ts • KPI Pipelines • Seeds</text>
       </g>
     </g>
   </g>
