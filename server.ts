@@ -43,6 +43,7 @@ import {
 import {
   addNotificationForUser,
   aggregateAdminOverviewMongo,
+  aggregateCustomerOverviewMongo,
   aggregateManagerOverviewMongo,
   findUserByEmailFromMongo,
   findUserByIdFromMongo,
@@ -1363,7 +1364,7 @@ export async function createApp(): Promise<express.Express> {
         itemsPreview.length > 70 ? `${itemsPreview.slice(0, 67)}...` : itemsPreview;
 
       const sellerIds = getStoreManagerRecipientIds(db, order.storeId);
-      const sellerMsg = `New order #${order.orderNumber} from ${order.customerName} (${shortPreview}) · $${order.totalAmount.toFixed(2)}`;
+      const sellerMsg = `New order #${order.orderNumber} from ${order.customerName} (${shortPreview}) · $${order.totalAmount.toFixed(2)} — Please confirm this order.`;
       for (const sellerId of sellerIds) {
         if (sellerId === order.customerId) continue;
         void addNotificationForUser(sellerId, {
@@ -1373,7 +1374,7 @@ export async function createApp(): Promise<express.Express> {
         }).catch(() => {});
       }
 
-      const buyerMsg = `Order #${order.orderNumber} placed with ${order.storeName} ($${order.totalAmount.toFixed(2)}). We'll notify you as the seller updates it.`;
+      const buyerMsg = `Order #${order.orderNumber} placed with ${order.storeName} ($${order.totalAmount.toFixed(2)}). Waiting for seller confirmation.`;
       void addNotificationForUser(order.customerId, {
         id: `order-buyer-${order._id}`,
         message: buyerMsg,
@@ -1871,12 +1872,15 @@ export async function createApp(): Promise<express.Express> {
   // Customer Dashboard & Orders
   // -------------------------------------------------------------------------
 
-  app.get('/api/customer/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/customer/dashboard', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
-    const overview = aggregateCustomerOverview({
-      customerId: req.user!._id,
-      orders: db.orders,
-    });
+    const mongoOverview = await aggregateCustomerOverviewMongo(req.user!._id).catch(() => null);
+    const overview =
+      mongoOverview ??
+      aggregateCustomerOverview({
+        customerId: req.user!._id,
+        orders: db.orders,
+      });
     const orders = db.orders
       .filter((o) => o.customerId === req.user!._id)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -2137,20 +2141,60 @@ export async function createApp(): Promise<express.Express> {
         res.status(400).json({ message: 'Invalid order status.' });
         return;
       }
+      const previousStatus = order.orderStatus;
       order.orderStatus = nextStatus;
+      const nowIso = new Date().toISOString();
       if (nextStatus === 'Delivered' && order.paymentMethod === 'COD') {
         order.paymentStatus = 'Paid';
+        order.paidAt = order.paidAt || nowIso;
         const txn = db.transactions.find((t) => t.orderId === order._id);
-        if (txn) txn.paymentStatus = 'Paid';
+        if (txn) {
+          txn.paymentStatus = 'Paid';
+          txn.paidAt = txn.paidAt || nowIso;
+        }
       }
-      order.updatedAt = new Date().toISOString();
+      order.updatedAt = nowIso;
       saveDb(db);
 
-      void addNotificationForUser(order.customerId, {
-        id: `order-status-${order._id}-${Date.now()}`,
-        message: `Order #${order.orderNumber} from ${order.storeName} is now ${nextStatus}.`,
-        variant: nextStatus === 'Delivered' ? 'success' : nextStatus === 'Cancelled' ? 'error' : 'info',
-      }).catch(() => {});
+      if (previousStatus !== nextStatus) {
+        let customerMessage = `Order #${order.orderNumber} from ${order.storeName} is now ${nextStatus}.`;
+        let variant: 'success' | 'info' | 'error' = 'info';
+
+        switch (nextStatus) {
+          case 'Confirmed':
+            customerMessage = `Your order #${order.orderNumber} has been confirmed by ${order.storeName}! It is now being prepared.`;
+            variant = 'success';
+            break;
+          case 'Processing':
+            customerMessage = `${order.storeName} is packing your order #${order.orderNumber}.`;
+            variant = 'info';
+            break;
+          case 'Ready for Delivery':
+            customerMessage = `Your order #${order.orderNumber} from ${order.storeName} is packed and ready for delivery.`;
+            variant = 'info';
+            break;
+          case 'Out for Delivery':
+            customerMessage = `Your order #${order.orderNumber} from ${order.storeName} is out for delivery! Get ready to receive it.`;
+            variant = 'info';
+            break;
+          case 'Delivered':
+            customerMessage = `Delivery confirmed! Your order #${order.orderNumber} from ${order.storeName} has been delivered. Enjoy your groceries!`;
+            variant = 'success';
+            break;
+          case 'Cancelled':
+            customerMessage = `Your order #${order.orderNumber} was cancelled by ${order.storeName}.`;
+            variant = 'error';
+            break;
+          default:
+            break;
+        }
+
+        void addNotificationForUser(order.customerId, {
+          id: `order-status-${order._id}-${nextStatus.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
+          message: customerMessage,
+          variant,
+        }).catch(() => {});
+      }
 
       res.json({ order });
     }

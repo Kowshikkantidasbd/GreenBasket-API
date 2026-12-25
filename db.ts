@@ -864,6 +864,65 @@ export async function aggregateManagerOverviewMongo(storeId: string): Promise<{
   };
 }
 
+export async function aggregateCustomerOverviewMongo(customerId: string): Promise<{
+  totalOrders: number;
+  pendingOrders: number;
+  completedOrders: number;
+  cancelledOrders: number;
+  totalSpent: number;
+} | null> {
+  if (!mongoDb) return null;
+  const stats = await mongoDb
+    .collection('orders')
+    .aggregate<{
+      _id: null;
+      total: number;
+      pending: number;
+      completed: number;
+      cancelled: number;
+      spent: number;
+    }>([
+      { $match: { customerId } },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          pending: {
+            $sum: {
+              $cond: [
+                {
+                  $in: [
+                    '$orderStatus',
+                    ['Pending', 'Confirmed', 'Processing', 'Ready for Delivery', 'Out for Delivery'],
+                  ],
+                },
+                1,
+                0,
+              ],
+            },
+          },
+          completed: { $sum: { $cond: [{ $eq: ['$orderStatus', 'Delivered'] }, 1, 0] } },
+          cancelled: { $sum: { $cond: [{ $eq: ['$orderStatus', 'Cancelled'] }, 1, 0] } },
+          spent: {
+            $sum: {
+              $cond: [{ $ne: ['$orderStatus', 'Cancelled'] }, '$totalAmount', 0],
+            },
+          },
+        },
+      },
+    ])
+    .toArray();
+
+  const row = stats[0];
+  return {
+    totalOrders: row?.total ?? 0,
+    pendingOrders: row?.pending ?? 0,
+    completedOrders: row?.completed ?? 0,
+    cancelledOrders: row?.cancelled ?? 0,
+    totalSpent: Math.round((row?.spent ?? 0) * 100) / 100,
+  };
+}
+
 export async function upsertAuthRecordsToMongo(targets: {
   user?: UserRecord;
   store?: StoreRecord;
