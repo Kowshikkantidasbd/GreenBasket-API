@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 330" width="100%" height="auto" role="img" aria-label="GreenBasket Backend 3D Service Topology">
+  <defs>
+    <linearGradient id="bArchBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#020b14" />
+      <stop offset="100%" stop-color="#062018" />
+    </linearGradient>
+    <linearGradient id="bCard1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#064e3b" stop-opacity="0.65" />
+    </linearGradient>
+    <linearGradient id="bCard2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#4c1d95" stop-opacity="0.65" />
+    </linearGradient>
+    <linearGradient id="bCard3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#0c4a6e" stop-opacity="0.65" />
+    </linearGradient>
+    <filter id="bDrop" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#000000" flood-opacity="0.55" />
+    </filter>
+  </defs>
+
+  <rect width="1100" height="330" rx="22" fill="url(#bArchBg)" stroke="#22d3ee" stroke-opacity="0.25" stroke-width="1.5" />
+  <text x="44" y="44" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700" fill="#67e8f9">3D BACKEND REQUEST &amp; AI PIPELINE</text>
+  <text x="44" y="66" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5" fill="#9ca3af">Modular Express server with strict .js ESM imports for Vercel Node runtime</text>
+
+  <!-- Box 1: Auth & Core Routing -->
+  <g transform="translate(44, 96)" filter="url(#bDrop)">
+    <rect x="6" y="8" width="290" height="186" rx="18" fill="#010b08" />
+    <rect x="0" y="0" width="290" height="186" rx="18" fill="url(#bCard1)" stroke="#34d399" stroke-width="1.5" />
+    <text x="20" y="34" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#ffffff">1. Core API &amp; Security</text>
+    <text x="20" y="60" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• CORS Allowlist &amp; Rate Limiter</text>
+    <text x="20" y="82" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• BetterAuth + Google OAuth PKCE</text>
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• scrypt Passwords + JWT Cookies</text>
+    <text x="20" y="126" font-family="Segoe UI, sans-serif" font-size="12" fill="#d1fae5">• Store / Cart / Notifications Proxy</text>
+    <rect x="20" y="148" width="250" height="22" rx="8" fill="#022c22" />
+    <text x="145" y="163" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#6ee7b7">api/index.ts -&gt; server.ts + auth.ts + proxy.ts</text>
+  </g>
+
+  <path d="M342 189 L398 189" stroke="#34d399" stroke-width="3" stroke-dasharray="6 5" />
+  <polygon points="398,183 412,189 398,195" fill="#34d399" />
+
+  <!-- Box 2: AI & Integrations -->
+  <g transform="translate(414, 96)" filter="url(#bDrop)">
+    <rect x="6" y="8" width="290" height="186" rx="18" fill="#130826" />
+    <rect x="0" y="0" width="290" height="186" rx="18" fill="url(#bCard2)" stroke="#a78bfa" stroke-width="1.5" />
+    <text x="20" y="34" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#ffffff">2. AI SSE &amp; Cloud Services</text>
+    <text x="20" y="60" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• Groq -&gt; Gemini 3.5 -&gt; Grok</text>
+    <text x="20" y="82" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• Native Gemini :streamGenerateContent</text>
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• Stripe Checkout + Success/Cancel</text>
+    <text x="20" y="126" font-family="Segoe UI, sans-serif" font-size="12" fill="#ede9fe">• ImgBB Image Upload (Multer)</text>
+    <rect x="20" y="148" width="250" height="22" rx="8" fill="#2e1065" />
+    <text x="145" y="163" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#ddd6fe">services.ts + pricing.ts</text>
+  </g>
+
+  <path d="M712 189 L768 189" stroke="#38bdf8" stroke-width="3" stroke-dasharray="6 5" />
+  <polygon points="768,183 782,189 768,195" fill="#38bdf8" />
+
+  <!-- Box 3: Data & Diagnostics -->
+  <g transform="translate(784, 96)" filter="url(#bDrop)">
+    <rect x="6" y="8" width="272" height="186" rx="18" fill="#031320" />
+    <rect x="0" y="0" width="272" height="186" rx="18" fill="url(#bCard3)" stroke="#38bdf8" stroke-width="1.5" />
+    <text x="20" y="34" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#ffffff">3. Hybrid Persistence Layer</text>
+    <text x="20" y="60" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• MongoDB Atlas Sync &amp; KPI Pipelines</text>
+    <text x="20" y="82" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• Auto Local JSON Fallback</text>
+    <text x="20" y="104" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• Store Seed + Notifications Bucket</text>
+    <text x="20" y="126" font-family="Segoe UI, sans-serif" font-size="12" fill="#e0f2fe">• /api/health Live Diagnostics</text>
+    <rect x="20" y="148" width="232" height="22" rx="8" fill="#082f49" />
+    <text x="136" y="163" text-anchor="middle" font-family="Consolas, monospace" font-size="10.5" fill="#7dd3fc">db.ts + data/greenbasket.json</text>
+  </g>
+</svg>
