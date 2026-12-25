@@ -505,7 +505,8 @@ export async function ensureMongoConnected(): Promise<boolean> {
   mongoConnectInFlight = (async () => {
     try {
       client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 3000,
+        connectTimeoutMS: 3000,
         maxPoolSize: 5,
         minPoolSize: 1,
         maxIdleTimeMS: 30000,
@@ -606,7 +607,8 @@ export async function connectMongoAndLoad(
 
   const dbName = getEffectiveMongoDbName(uri);
   client = new MongoClient(uri, {
-    serverSelectionTimeoutMS: 5000,
+    serverSelectionTimeoutMS: 3000,
+    connectTimeoutMS: 3000,
     maxPoolSize: 5,
     minPoolSize: 1,
     maxIdleTimeMS: 30000,
