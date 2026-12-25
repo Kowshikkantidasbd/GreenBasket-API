@@ -44,6 +44,7 @@ import {
   aggregateAdminOverviewMongo,
   aggregateManagerOverviewMongo,
   findUserByEmailFromMongo,
+  findUserByIdFromMongo,
   generateId,
   getCatalogRevision,
   getDb,
@@ -673,7 +674,7 @@ export async function createApp(): Promise<express.Express> {
       const publicUser = toPublicUser(newUser);
       if (shouldAutoSignIn) {
         const token = signAuthToken(publicUser);
-        setSessionCookie(res, token);
+        setSessionCookie(res, token, req);
         res.status(201).json({
           message: 'Store Manager account created successfully!',
           user: publicUser,
@@ -711,7 +712,7 @@ export async function createApp(): Promise<express.Express> {
     const publicUser = toPublicUser(newCustomer);
     if (shouldAutoSignIn) {
       const token = signAuthToken(publicUser);
-      setSessionCookie(res, token);
+      setSessionCookie(res, token, req);
       res.status(201).json({
         message: 'Account created successfully!',
         user: publicUser,
@@ -764,7 +765,7 @@ export async function createApp(): Promise<express.Express> {
       await saveDbAndSync(db, { user: adminUser });
       const publicUser = toPublicUser(adminUser);
       const token = signAuthToken(publicUser);
-      setSessionCookie(res, token);
+      setSessionCookie(res, token, req);
       res.json({ user: publicUser, token });
       return;
     }
@@ -795,7 +796,7 @@ export async function createApp(): Promise<express.Express> {
 
     const publicUser = toPublicUser(existing);
     const token = signAuthToken(publicUser);
-    setSessionCookie(res, token);
+    setSessionCookie(res, token, req);
     res.json({ user: publicUser, token });
   });
 
@@ -882,7 +883,7 @@ export async function createApp(): Promise<express.Express> {
     const cookieHeader = String(req.headers.cookie || '');
     const hasBetterAuthCookie = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/i.test(cookieHeader);
 
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     res.json({ ok: true });
 
     if (hasBetterAuthCookie) {
@@ -895,7 +896,10 @@ export async function createApp(): Promise<express.Express> {
   // Update own profile
   app.patch('/api/profile', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
-    const user = db.users.find((u) => u._id === req.user!._id);
+    let user = db.users.find((u) => u._id === req.user!._id);
+    if (!user) {
+      user = (await findUserByIdFromMongo(req.user!._id)) ?? undefined;
+    }
     if (!user) {
       res.status(404).json({ message: 'User not found.' });
       return;
@@ -919,7 +923,10 @@ export async function createApp(): Promise<express.Express> {
     if (typeof phone === 'string') user.phone = phone.trim();
     if (typeof address === 'string') user.address = address.trim();
     await saveDbAndSync(db, { user });
-    res.json({ user: toPublicUser(user) });
+    const publicUser = toPublicUser(user);
+    const refreshedToken = signAuthToken(publicUser);
+    setSessionCookie(res, refreshedToken, req);
+    res.json({ user: publicUser, token: refreshedToken });
   });
 
   // -------------------------------------------------------------------------

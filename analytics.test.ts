@@ -9,7 +9,12 @@ import {
   isPlaceholderSecret,
   mapAiProviderError,
 } from './services.js';
-import { consumeGoogleOAuthState, createGoogleAuthUrl } from './auth.js';
+import {
+  consumeGoogleOAuthState,
+  createGoogleAuthUrl,
+  signAuthToken,
+  verifyAuthToken,
+} from './auth.js';
 import {
   extractDbNameFromMongoCaseError,
   resolveExistingDbNameCase,
@@ -288,4 +293,25 @@ test('Google OAuth state preserves register vs login mode', () => {
   assert.equal(loginConsumed?.mode, 'login');
   assert.equal(loginConsumed?.role, 'customer');
 });
+
+test('signAuthToken preserves safe display and store claims for cold-start session recovery', () => {
+  const token = signAuthToken({
+    _id: 'user_mgr_test',
+    name: 'Test Manager',
+    email: 'mgr@test.com',
+    photoUrl: '',
+    role: 'manager',
+    storeId: 'store_ko',
+    storeName: 'ko',
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  });
+  const payload = verifyAuthToken(token);
+  assert.equal(payload?.sub, 'user_mgr_test');
+  assert.equal(payload?.role, 'manager');
+  assert.equal(payload?.name, 'Test Manager');
+  assert.equal(payload?.storeId, 'store_ko');
+  assert.equal(payload?.storeName, 'ko');
+});
+
 

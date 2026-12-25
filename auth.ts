@@ -24,9 +24,11 @@ import {
   findUserByIdFromMongo,
   generateId,
   getDb,
+  getStorageEngine,
   saveDb,
   toPublicUser,
   type PublicUser,
+  type UserRecord,
   type UserRole,
 } from './db.js';
 
@@ -562,6 +564,9 @@ export interface AuthTokenPayload {
   sub: string;
   role: UserRole;
   email: string;
+  name?: string;
+  storeId?: string;
+  storeName?: string;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -592,6 +597,9 @@ export function signAuthToken(user: PublicUser): string {
     sub: user._id,
     role: user.role,
     email: user.email,
+    name: user.name,
+    ...(user.storeId ? { storeId: user.storeId } : {}),
+    ...(user.storeName ? { storeName: user.storeName } : {}),
   };
   return jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
 }
@@ -627,17 +635,30 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
-export function setSessionCookie(res: Response, token: string): void {
+function isHttpsSessionContext(req?: Request): boolean {
+  if (req) {
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+    if (fwdProto === 'https') return true;
+    if (req.secure) return true;
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+    if (host.startsWith('localhost') || host.startsWith('127.0.0.1')) return false;
+  }
+  return getAppBaseUrl().startsWith('https://');
+}
+
+export function setSessionCookie(res: Response, token: string, req?: Request): void {
+  const cookieAttrs = isHttpsSessionContext(req) ? '; Secure; SameSite=None' : '; SameSite=Lax';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; Secure; SameSite=None`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly${cookieAttrs}`
   );
 }
 
-export function clearSessionCookie(res: Response): void {
+export function clearSessionCookie(res: Response, req?: Request): void {
+  const cookieAttrs = isHttpsSessionContext(req) ? '; Secure; SameSite=None' : '; SameSite=Lax';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None`
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${cookieAttrs}`
   );
 }
 
@@ -706,6 +727,26 @@ async function resolveUserFromRequest(
       }
       if (!found && payload.email) {
         found = (await findUserByEmailFromMongo(payload.email)) ?? undefined;
+      }
+      // On stateless cold starts while MongoDB is disconnected, preserve a valid
+      // server-signed JWT session instead of falsely rejecting the user with 403.
+      if (!found && getStorageEngine() !== 'mongodb' && payload.email) {
+        const nowIso = new Date().toISOString();
+        const recovered: UserRecord = {
+          _id: payload.sub,
+          name: payload.name || payload.email.split('@')[0] || 'GreenBasket User',
+          email: payload.email.trim().toLowerCase(),
+          passwordHash: '',
+          photoUrl: '',
+          role: payload.role,
+          ...(payload.storeId ? { storeId: payload.storeId } : {}),
+          ...(payload.storeName ? { storeName: payload.storeName } : {}),
+          isActive: true,
+          createdAt: nowIso,
+          lastLoginAt: nowIso,
+        };
+        db.users.push(recovered);
+        found = recovered;
       }
       if (found && found.isActive) {
         const user = toPublicUser(found);
