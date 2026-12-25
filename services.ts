@@ -1,15 +1,3 @@
-/**
- * GreenBasket Backend Services (Payments, ImgBB Uploads, Multi-Provider AI & Analytics)
- *
- * Consolidated helper module for:
- * 1. Callback URLs, ImgBB image uploads (`IMGBB_API_KEY`), and Stripe Checkout (`STRIPE_SECRET_KEY`).
- * 2. Multi-provider OpenAI-compatible SSE AI Assistant:
- *    `GROQ_API_KEY` (Groq) -> `GEMINI_API_KEY` (Gemini) -> `GROK_API_KEY` / `XAI_API_KEY` (xAI).
- * 3. Pure KPI, chart-series, and catalog filter/pagination helpers.
- *
- * No secret keys are ever returned to the browser.
- */
-
 import type { Request } from 'express';
 import Stripe from 'stripe';
 import type {
@@ -21,10 +9,6 @@ import type {
   TransactionRecord,
   UserRecord,
 } from './db.js';
-
-// ---------------------------------------------------------------------------
-// 1. Callback URLs, ImgBB Uploads & Stripe Checkout
-// ---------------------------------------------------------------------------
 
 function sanitizeHttpBaseUrl(raw: string | undefined): string | null {
   if (!raw) return null;
@@ -213,11 +197,6 @@ export async function verifyStripeCheckoutSession(sessionId: string): Promise<{
     transactionId: session.metadata?.transactionId,
   };
 }
-
-// ---------------------------------------------------------------------------
-// 2. Multi-Provider OpenAI-Compatible AI Grocery Assistant
-//    Priority: GROQ_API_KEY -> GEMINI_API_KEY -> GROK_API_KEY / XAI_API_KEY
-// ---------------------------------------------------------------------------
 
 export interface AiProviderConfig {
   provider: 'groq' | 'gemini' | 'grok';
@@ -774,9 +753,6 @@ function buildInstantFollowUps(params: {
   return chips.slice(0, 2);
 }
 
-/**
- * Streams a Groq, Gemini, or Grok (xAI) OpenAI-compatible SSE response chunk by chunk.
- */
 async function runSingleAiStream(
   provider: AiProviderConfig,
   prompt: string,
@@ -1072,7 +1048,6 @@ export async function streamGroceryAssistant(params: {
   const hasCart = Boolean(params.cartItems && params.cartItems.length > 0);
   const isPersonal = PERSONAL_QUERY_RE.test(params.message);
 
-  // Cache key: shared for non-personal first-turn queries with empty cart; strictly user-isolated otherwise.
   let cacheKey = '';
   if (params.history.length === 0) {
     if (!hasCart && !isPersonal) {
@@ -1098,8 +1073,6 @@ export async function streamGroceryAssistant(params: {
     }
   }
 
-  // Try configured providers in priority order (and any per-provider fallback models),
-  // falling back cleanly if an attempt fails before emitting tokens.
   let finalReply = '';
   let lastError: unknown = null;
 
@@ -1123,7 +1096,6 @@ export async function streamGroceryAssistant(params: {
         }
       } catch (err) {
         lastError = err;
-        // Do not fall back after tokens have already been streamed to the client.
         if (params.signal?.aborted) break;
         const alreadyEmitted = (err as { emittedAny?: boolean })?.emittedAny;
         if (alreadyEmitted) {
@@ -1216,10 +1188,6 @@ export async function runGroceryAssistant(params: {
     reply: res.reply || reply.trim(),
   };
 }
-
-// ---------------------------------------------------------------------------
-// 3. Dashboard Analytics & Catalog Query Helpers
-// ---------------------------------------------------------------------------
 
 export interface AdminOverviewStats {
   totalCustomers: number;

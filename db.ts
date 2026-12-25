@@ -1,20 +1,8 @@
-/**
- * Database Types, Seed Data, Local JSON Store & MongoDB Sync
- *
- * Uses `backend/data/greenbasket.json` by default for instant zero-config startup.
- * When `MONGODB_URI` is set, data loads from MongoDB on startup and every
- * `saveDb()` call queues a safe background sync to MongoDB.
- */
-
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MongoClient, type Db, type AnyBulkWriteOperation } from 'mongodb';
-
-// ---------------------------------------------------------------------------
-// 1. Shared Data Models & Types
-// ---------------------------------------------------------------------------
 
 export type UserRole = 'admin' | 'manager' | 'customer';
 
@@ -212,10 +200,6 @@ export interface NotificationRecord {
   read: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// 2. Optional MongoDB Persistence Adapter
-// ---------------------------------------------------------------------------
-
 let client: MongoClient | null = null;
 let mongoDb: Db | null = null;
 let syncQueue: Promise<void> = Promise.resolve();
@@ -237,8 +221,6 @@ function cleanMongoEnv(raw: string | undefined): string {
 }
 
 function safeEncodeCredentialPart(value: string): string {
-  // Decode existing valid %XX sequences first so already-encoded URIs are never double-encoded,
-  // while leaving any literal bare '%' intact to be encoded safely.
   const decoded = value.replace(/%[0-9A-Fa-f]{2}/g, (match) => {
     try {
       return decodeURIComponent(match);
@@ -253,8 +235,6 @@ export function normalizeMongoUriCredentials(uri: string): string {
   const match = uri.match(/^(mongodb(?:\+srv)?:\/\/)(.+)$/i);
   if (!match) return uri;
   const [, scheme, rest] = match;
-  // Split at the '@' immediately preceding the MongoDB host list so unencoded
-  // '@', '#', '/', or '?' inside a password do not truncate credentials.
   const hostMatch = rest.match(
     /^([\s\S]+)@((?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?(?:,(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?)*(?:[/?#][\s\S]*)?)$/
   );
@@ -410,7 +390,6 @@ async function resolveMongoDbName(mongoClient: MongoClient, requestedDbName: str
     }
     return resolved;
   } catch {
-    // Restricted Atlas user without listDatabases privilege — runtime retry handles case mismatch
     return cleanRequested;
   }
 }
@@ -1003,10 +982,6 @@ export function queueMongoSync(schema: DatabaseSchema): void {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 3. Local JSON Store & Seed Data
-// ---------------------------------------------------------------------------
-
 export interface DatabaseSchema {
   users: UserRecord[];
   stores: StoreRecord[];
@@ -1054,10 +1029,6 @@ interface EnvStoreManagerSeed {
   storeName: string;
 }
 
-/**
- * Store manager accounts are provisioned strictly from server-side environment
- * variables (never hardcoded in source control).
- */
 function getConfiguredStoreManagers(): EnvStoreManagerSeed[] {
   const specs: Array<{
     id: string;
@@ -2057,7 +2028,6 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
   let mutated = false;
   const nowIso = new Date().toISOString();
 
-  // 1. Purge legacy demo login accounts & normalize real users/roles
   const userByEmail = new Map<string, UserRecord>();
   for (const rawUser of schema.users) {
     const cleanEmail = String(rawUser.email || '').trim().toLowerCase();
@@ -2100,7 +2070,6 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
       userByEmail.set(cleanEmail, user);
     } else {
       mutated = true;
-      // Keep the healthier account (active + valid hash)
       const prevScore = (prev.isActive ? 2 : 0) + (hasValidPasswordHash(prev.passwordHash) ? 1 : 0);
       const nextScore = (user.isActive ? 2 : 0) + (hasValidPasswordHash(user.passwordHash) ? 1 : 0);
       if (nextScore > prevScore) {
@@ -2110,7 +2079,6 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
   }
   schema.users = Array.from(userByEmail.values());
 
-  // 2. Sync store names across managers and products
   const storeMap = new Map(schema.stores.map((s) => [s._id, s]));
   schema.users = schema.users.map((u) => {
     if (u.storeId && storeMap.has(u.storeId)) {
@@ -2134,7 +2102,6 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
     return p;
   });
 
-  // 3. Normalize & deduplicate coupons by uppercase code
   const seenCoupons = new Set<string>();
   const cleanCoupons: CouponRecord[] = [];
   for (const c of schema.coupons) {
@@ -2157,7 +2124,6 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
   }
   schema.coupons = cleanCoupons;
 
-  // 4. Deduplicate wishlists & remove orphan wishlists/reviews
   const validUserIds = new Set(schema.users.map((u) => u._id));
   const validProductIds = new Set(schema.products.map((p) => p._id));
 
@@ -2187,7 +2153,6 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
   const initialSeed = createInitialSeed();
   const seedProducts = new Map(initialSeed.products.map((p) => [p._id, p]));
   let mutated = false;
-  // Remove demo-only carts and orders tied to purged demo customer accounts
   for (const demoId of LEGACY_DEMO_USER_IDS) {
     if (demoId in schema.carts) {
       delete schema.carts[demoId];
@@ -2208,7 +2173,6 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
   const existingCouponCodes = new Set(schema.coupons.map((c) => c.code.toUpperCase()));
   const existingReviewIds = new Set(schema.reviews.map((r) => r._id));
 
-  // Merge new seeded stores without removing existing ones
   for (const store of initialSeed.stores) {
     if (!existingStoreIds.has(store._id)) {
       schema.stores.push({ ...store, managerId: undefined });
@@ -2245,7 +2209,6 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     return upgradedImg !== prod.imageUrl ? { ...prod, imageUrl: upgradedImg } : prod;
   });
 
-  // Merge newly added real catalog items safely
   for (const prod of initialSeed.products) {
     if (!existingProductIds.has(prod._id)) {
       schema.products.push(prod);
@@ -2254,7 +2217,6 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     }
   }
 
-  // Merge newly added active promo coupons
   for (const coup of initialSeed.coupons) {
     if (!existingCouponCodes.has(coup.code.toUpperCase())) {
       schema.coupons.push(coup);
@@ -2263,7 +2225,6 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     }
   }
 
-  // Merge newly added product reviews
   for (const rev of initialSeed.reviews) {
     if (!existingReviewIds.has(rev._id)) {
       schema.reviews.push(rev);
@@ -2272,7 +2233,6 @@ function enrichCatalog(schema: DatabaseSchema): DatabaseSchema {
     }
   }
 
-  // Provision optional store manager accounts ONLY when configured via env vars
   const nowIso = new Date().toISOString();
   for (const seedMgr of getConfiguredStoreManagers()) {
     const store = schema.stores.find((s) => s._id === seedMgr.storeId);
@@ -2444,10 +2404,6 @@ export function generateId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-// ---------------------------------------------------------------------------
-// 4. Per-User Notifications Store (MongoDB Collection + In-Memory Fallback)
-// ---------------------------------------------------------------------------
-
 const MAX_USER_NOTIFICATIONS = 25;
 const memoryNotifications = new Map<string, NotificationRecord[]>();
 let notificationIndexReady = false;
@@ -2526,7 +2482,6 @@ export async function addNotificationForUser(
         { $setOnInsert: record },
         { upsert: true }
       );
-      // Trim oldest items past MAX_USER_NOTIFICATIONS per user
       const stale = await col
         .find({ userId }, { projection: { id: 1 } })
         .sort({ createdAt: -1 })

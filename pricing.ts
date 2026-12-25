@@ -1,10 +1,3 @@
-/**
- * Standalone Pricing, Coupon & Password Validation Helpers for Backend
- *
- * Kept self-contained inside `backend/` so the Express API can deploy
- * standalone on Vercel/Node without importing from `../frontend`.
- */
-
 import type { CouponRecord, ProductRecord } from './db.js';
 
 export const FREE_DELIVERY_THRESHOLD = 45;

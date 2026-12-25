@@ -1,17 +1,3 @@
-/**
- * GreenBasket Express API Server
- *
- * Route map:
- * - Health & Public Config:  /api/health, /api/auth/providers, /api/payments/config
- * - Image Upload (ImgBB):    POST /api/upload (manager/admin only)
- * - Auth & Profile:          /api/auth/*, /api/better-auth/*, /api/profile
- * - Storefront & Catalog:    /api/storefront/summary, /api/stores, /api/products/*, /api/coupons/active
- * - Cart, Wishlist, Coupons: /api/cart, /api/wishlist, /api/coupons/validate
- * - Orders & Stripe:         /api/orders, /api/payments/*
- * - Role Dashboards:         /api/customer/*, /api/manager/*, /api/admin/*
- * - Groq / Grok AI Assistant: POST /api/ai/assistant, POST /api/ai/assistant/stream
- */
-
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import express from 'express';
@@ -140,10 +126,8 @@ export async function createApp(): Promise<express.Express> {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Explicit credentialed CORS allowlist (never wildcard '*' with credentials)
   app.use(createCorsMiddleware());
 
-  // Mount BetterAuth routes BEFORE express.json() so raw request bodies are handled by BetterAuth
   app.all('/api/better-auth/*', toNodeHandler(auth));
 
   app.use(express.json({ limit: '5mb' }));
@@ -168,7 +152,6 @@ export async function createApp(): Promise<express.Express> {
       return originalEnd(...args);
     }) as typeof res.end;
 
-    // Lightweight built-in gzip compression for API JSON payloads >= 1 KB (skips SSE streams)
     if (
       req.method !== 'HEAD' &&
       req.path !== '/ai/assistant/stream' &&
@@ -201,7 +184,6 @@ export async function createApp(): Promise<express.Express> {
   });
   app.use('/api', attachOptionalUser);
 
-  // Lightweight sliding-window rate limiter (protects AI & auth bursts)
   const createRateLimiter = (maxRequests: number, windowMs: number) => {
     const hits = new Map<string, { count: number; resetAt: number }>();
     return (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -226,7 +208,6 @@ export async function createApp(): Promise<express.Express> {
   const aiRateLimiter = createRateLimiter(25, 60_000);
   const newsletterSubscribers = new Set<string>();
 
-  // Health endpoint
   app.get('/api/health', (_req, res) => {
     const db = getDb();
     const mongo = getMongoDiagnostics();
@@ -251,7 +232,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // Expose non-secret auth capabilities for client Google Sign-In routing
   app.get('/api/auth/providers', (_req, res) => {
     res.json({
       betterAuthBasePath: '/api/better-auth',
@@ -260,7 +240,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // First-party top-level popup entry for Google OAuth 2.0 (works even when iframe cookies are blocked)
   app.get('/api/auth/google/start', (req, res) => {
     const rawOpenerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
     if (!isGoogleOAuthConfigured()) {
@@ -284,7 +263,6 @@ export async function createApp(): Promise<express.Express> {
     res.redirect(302, url);
   });
 
-  // Popup-safe Google OAuth 2.0 URL endpoint (PKCE + browser-bound CSRF state cookie)
   app.get('/api/auth/google/url', (req, res) => {
     if (!isGoogleOAuthConfigured()) {
       res.status(503).json({
@@ -304,7 +282,6 @@ export async function createApp(): Promise<express.Express> {
     res.json({ url, redirectUri });
   });
 
-  // Google OAuth 2.0 callback handler (registered with and without trailing slash)
   app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     const cookieAttrs = getGoogleRedirectUri().startsWith('https://') ? '; Secure; SameSite=None' : '; SameSite=Lax';
     const clearStateCookieHeader = `${OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${cookieAttrs}`;
@@ -395,7 +372,6 @@ export async function createApp(): Promise<express.Express> {
         db.users.push(user);
         await saveDbAndSync(db, { user, store: createdStore });
       } else {
-        // Keep existing role/name intact; fill Google avatar if missing and record last login
         if (!user.photoUrl && profile.photoUrl && isSafeHttpUrl(profile.photoUrl)) {
           user.photoUrl = profile.photoUrl;
         }
@@ -435,7 +411,6 @@ export async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Expose non-secret payment & upload configuration flags
   app.get('/api/payments/config', (_req, res) => {
     res.json({
       imgbbConfigured: isImgbbConfigured(),
@@ -443,7 +418,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // Protected ImgBB Image Upload (Store Manager / Admin only)
   app.post(
     '/api/upload',
     requireAuth,
@@ -495,11 +469,6 @@ export async function createApp(): Promise<express.Express> {
     }
   );
 
-  // -------------------------------------------------------------------------
-  // Authentication & Account Routes
-  // -------------------------------------------------------------------------
-
-  // Auth status (including whether Admin has been claimed yet)
   app.get('/api/auth/status', (_req, res) => {
     const db = getDb();
     const adminExists = db.users.some((u) => u.role === 'admin');
@@ -514,7 +483,6 @@ export async function createApp(): Promise<express.Express> {
     res.json({ user: req.user ?? null });
   });
 
-  // Combined auth bootstrap endpoint (1 round-trip instead of 3 on page reload)
   app.get('/api/auth/bootstrap', (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const adminExists = db.users.some((u) => u.role === 'admin');
@@ -527,7 +495,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // One-time Admin bootstrap/claim when ADMIN_PASSCODE env var is unset and no admin exists yet
   app.post('/api/auth/claim-admin', async (req, res) => {
     const db = getDb();
     if (process.env.ADMIN_PASSCODE?.trim()) {
@@ -579,7 +546,6 @@ export async function createApp(): Promise<express.Express> {
     res.status(201).json({ user: publicUser, token });
   });
 
-  // Register (Normal User or Store Manager) — saves immediately to MongoDB & signs user in
   app.post('/api/auth/register', async (req, res) => {
     const db = getDb();
     const { name, email, photoUrl, password, role, storeName, autoSignIn } = req.body ?? {};
@@ -729,7 +695,6 @@ export async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Login (Email + Password) — strictly requires a registered account
   app.post('/api/auth/login', async (req, res) => {
     const db = getDb();
     const { email, password } = req.body ?? {};
@@ -813,14 +778,12 @@ export async function createApp(): Promise<express.Express> {
     res.json({ user: publicUser, token });
   });
 
-  // Demo quick sign-in disabled — real registration or Google Sign-In is required
   app.post('/api/auth/demo-login', (_req, res) => {
     res.status(403).json({
       message: 'Demo login is disabled. Please create an account or sign in with Google.',
     });
   });
 
-  // Disable fake/demo Google login fallback so "Continue with Google" always uses real Google OAuth
   app.post('/api/auth/google', (_req, res) => {
     if (isGoogleOAuthConfigured()) {
       res.status(403).json({
@@ -847,7 +810,6 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
-    // Purge expired reset tokens
     const now = Date.now();
     for (const [k, v] of pendingPasswordResets.entries()) {
       if (v.expiresAt <= now) pendingPasswordResets.delete(k);
@@ -906,7 +868,6 @@ export async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Update own profile
   app.patch('/api/profile', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     let user = db.users.find((u) => u._id === req.user!._id);
@@ -941,10 +902,6 @@ export async function createApp(): Promise<express.Express> {
     setSessionCookie(res, refreshedToken, req);
     res.json({ user: publicUser, token: refreshedToken });
   });
-
-  // -------------------------------------------------------------------------
-  // Public Stores, Fast Summary & Product Catalog (Revision-Keyed Cache)
-  // -------------------------------------------------------------------------
 
   interface CatalogSnapshot {
     revision: number;
@@ -1103,7 +1060,6 @@ export async function createApp(): Promise<express.Express> {
     res.send(jsonBody);
   };
 
-  // Single batched endpoint powering HomePage & Footer in <0.5ms (pre-serialized + ETag)
   app.get('/api/storefront/summary', (req, res) => {
     const snap = getCatalogSnapshot();
     sendCachedJson(req, res, snap.etag, snap.summaryJson, 30);
@@ -1133,7 +1089,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // Partner Store Profile & Notifications Proxy (backend/proxy.ts)
   app.use(
     '/api',
     createProxyRouter({
@@ -1143,7 +1098,6 @@ export async function createApp(): Promise<express.Express> {
     })
   );
 
-  // Products catalog with advanced search, filtering & optional limit ("all" returns full catalog)
   app.get('/api/products', (req, res) => {
     const db = getDb();
     const rawLimit = typeof req.query.limit === 'string' ? req.query.limit : '';
@@ -1277,13 +1231,6 @@ export async function createApp(): Promise<express.Express> {
     sendCachedJson(req, res, etag, json, 25);
   });
 
-  // -------------------------------------------------------------------------
-  // Cart, Wishlist & Coupons
-  // -------------------------------------------------------------------------
-
-  // Cart & Add-to-Cart routes are mounted via backend/proxy.ts above.
-
-  // Wishlist endpoints
   app.get('/api/wishlist', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const ids = db.wishlists
@@ -1322,9 +1269,6 @@ export async function createApp(): Promise<express.Express> {
     res.json({ saved, productIds: ids });
   });
 
-  // Notifications routes are mounted via backend/proxy.ts above.
-
-  // Validate coupon code
   app.post('/api/coupons/validate', requireAuth, (req, res) => {
     const db = getDb();
     const code = String(req.body?.code || '').trim().toUpperCase();
@@ -1344,11 +1288,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // Orders, Cash on Delivery & Stripe Checkout
-  // -------------------------------------------------------------------------
-
-  // Helper: collect all Store Manager user IDs responsible for a given store
   const getStoreManagerRecipientIds = (
     db: ReturnType<typeof getDb>,
     storeId: string
@@ -1364,7 +1303,6 @@ export async function createApp(): Promise<express.Express> {
     return Array.from(recipients);
   };
 
-  // Helper: persist order notifications for both the seller(s) and the customer
   const notifyOrderPlaced = (db: ReturnType<typeof getDb>, orders: OrderRecord[]) => {
     for (const order of orders) {
       const itemsPreview = order.items
@@ -1393,7 +1331,6 @@ export async function createApp(): Promise<express.Express> {
     }
   };
 
-  // Helper: resolve or auto-create a Store Manager's assigned store (resilient on cold starts)
   const ensureManagerStore = async (
     db: ReturnType<typeof getDb>,
     authUser: PublicUser,
@@ -1467,7 +1404,6 @@ export async function createApp(): Promise<express.Express> {
     return { store, updatedUser, mutated };
   };
 
-  // Atomically updates payment status, stock, coupon usage, and cart (safe to call twice).
   const finalizeTransactionGroup = (
     db: ReturnType<typeof getDb>,
     primaryTranId: string,
@@ -1553,7 +1489,6 @@ export async function createApp(): Promise<express.Express> {
     return { primaryTxn, primaryOrder, groupTxns };
   };
 
-  // Place Order & Initiate Payment (strictly server-calculated totals)
   app.post('/api/orders', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const { items, deliveryInfo, paymentMethod, couponCode, source } = req.body ?? {};
@@ -1573,7 +1508,6 @@ export async function createApp(): Promise<express.Express> {
 
     const method: PaymentMethod = paymentMethod === 'Stripe' ? 'Stripe' : 'COD';
 
-    // Check gateway secrets upfront before persisting any order
     if (method === 'Stripe' && !isStripeConfigured()) {
       res.status(503).json({
         message:
@@ -1736,7 +1670,6 @@ export async function createApp(): Promise<express.Express> {
       .join(', ');
     const { serverUrl } = getCallbackBaseUrls(req);
 
-    // Cash on Delivery: commit immediately, deduct stock, clear cart
     if (method === 'COD') {
       for (const order of createdOrders) {
         db.orders.unshift(order);
@@ -1767,7 +1700,6 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
-    // Online Payment: initiate real Stripe Checkout session first
     try {
       const stripeSession = await createStripeCheckoutSession({
         transactionId: primaryTranId,
@@ -1806,7 +1738,6 @@ export async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Stripe Success Callback (verifies Checkout Session directly with Stripe API)
   app.get('/api/payments/stripe/success', async (req, res) => {
     const { clientUrl } = getCallbackBaseUrls(req);
     const sessionId = String(req.query.session_id || '').trim();
@@ -1833,7 +1764,6 @@ export async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Payment Fail Callbacks
   const handlePaymentFail = (req: express.Request, res: express.Response) => {
     const { clientUrl } = getCallbackBaseUrls(req);
     const tranId = String(req.body?.tran_id || req.query.tran_id || '').trim();
@@ -1847,7 +1777,6 @@ export async function createApp(): Promise<express.Express> {
   app.get('/api/payments/fail', handlePaymentFail);
   app.post('/fail', handlePaymentFail);
 
-  // Payment Cancel Callbacks
   const handlePaymentCancel = (req: express.Request, res: express.Response) => {
     const { clientUrl } = getCallbackBaseUrls(req);
     const tranId = String(req.body?.tran_id || req.query.tran_id || '').trim();
@@ -1861,7 +1790,6 @@ export async function createApp(): Promise<express.Express> {
   app.get('/api/payments/cancel', handlePaymentCancel);
   app.post('/cancel', handlePaymentCancel);
 
-  // Read-only payment status lookup for result pages (never allows client to forge Paid)
   app.post('/api/payments/callback', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const { transactionId } = req.body ?? {};
@@ -1877,10 +1805,6 @@ export async function createApp(): Promise<express.Express> {
     const order = db.orders.find((o) => o._id === txn.orderId) || null;
     res.json({ transaction: txn, order });
   });
-
-  // -------------------------------------------------------------------------
-  // Customer Dashboard & Orders
-  // -------------------------------------------------------------------------
 
   app.get('/api/customer/dashboard', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
@@ -1926,7 +1850,6 @@ export async function createApp(): Promise<express.Express> {
     res.json({ order });
   });
 
-  // Product Reviews
   app.post('/api/products/:id/reviews', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const product = db.products.find((p) => p._id === req.params.id);
@@ -1964,10 +1887,6 @@ export async function createApp(): Promise<express.Express> {
     saveDb(db);
     res.status(201).json({ review });
   });
-
-  // -------------------------------------------------------------------------
-  // Store Manager Dashboard & Store-Scoped Product CRUD
-  // -------------------------------------------------------------------------
 
   app.get(
     '/api/manager/dashboard',
@@ -2210,10 +2129,6 @@ export async function createApp(): Promise<express.Express> {
     }
   );
 
-  // -------------------------------------------------------------------------
-  // Admin Dashboard & Platform Controls
-  // -------------------------------------------------------------------------
-
   app.get('/api/admin/dashboard', requireAuth, requireRole('admin'), async (req, res) => {
     const db = getDb();
     const mongoOverview = await aggregateAdminOverviewMongo().catch(() => null);
@@ -2296,10 +2211,6 @@ export async function createApp(): Promise<express.Express> {
     saveDb(db);
     res.status(201).json({ coupon });
   });
-
-  // -------------------------------------------------------------------------
-  // Groq / Grok (xAI) AI Grocery Assistant
-  // -------------------------------------------------------------------------
 
   const parseAssistantPayload = (req: AuthenticatedRequest) => {
     const db = getDb();
@@ -2550,7 +2461,6 @@ export async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Pre-warm AI TLS socket & common starter chips quietly after boot so first click feels instant.
   if (!process.env.VERCEL) {
     setTimeout(() => {
       const db = getDb();
@@ -2563,12 +2473,10 @@ export async function createApp(): Promise<express.Express> {
     }, 1200).unref();
   }
 
-  // Clean JSON 404 for unknown API routes (instead of falling through to SPA HTML)
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ message: 'API endpoint not found.' });
   });
 
-  // Global Express JSON error handler (CORS rejections, malformed JSON, unexpected errors)
   app.use((err: Error & { status?: number; statusCode?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (res.headersSent) {
       next(err);
@@ -2591,10 +2499,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // Frontend Dev Server (Vite) / Production Static Serving
-  // -------------------------------------------------------------------------
-
   const isVercel = Boolean(process.env.VERCEL);
   const distDir = path.resolve(process.cwd(), 'dist');
   const hasFrontendConfig = fs.existsSync(
@@ -2611,7 +2515,6 @@ export async function createApp(): Promise<express.Express> {
     });
     app.use(vite.middlewares);
   } else if (!isVercel && fs.existsSync(path.join(distDir, 'index.html'))) {
-    // Serve gzipped JS/CSS/SVG assets on self-hosted production servers when client supports gzip
     const COMPRESSIBLE_EXT_MIME: Record<string, string> = {
       '.js': 'application/javascript; charset=utf-8',
       '.mjs': 'application/javascript; charset=utf-8',

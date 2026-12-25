@@ -1,16 +1,3 @@
-/**
- * GreenBasket API Proxy Router (`backend/proxy.ts`)
- *
- * Centralizes proxy endpoints for:
- * - Partner Store Profiles: `/api/stores`, `/api/stores/:id`, `/api/proxy/stores`, `/api/proxy/stores/:id`
- * - Cart & Add to Cart:     `/api/cart*`, `/api/proxy/cart*`
- * - Activity Notifications: `/api/notifications*`, `/api/proxy/notifications*`
- *
- * Keeping `/api/*` and `/api/proxy/*` bound to the same handlers preserves
- * full backwards compatibility for existing frontend clients while isolating
- * store-profile, cart, and notification proxy logic in a single module.
- */
-
 import express from 'express';
 import { requireAuth, type AuthenticatedRequest } from './auth.js';
 import {
@@ -64,10 +51,6 @@ export interface ProxyRouterDeps {
 export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
   const router = express.Router();
   const { getCatalogSnapshot, sendCachedJson, isSafeHttpUrl } = deps;
-
-  // -------------------------------------------------------------------------
-  // Partner Store Profile Proxy
-  // -------------------------------------------------------------------------
 
   const handleListStores: express.RequestHandler = (req, res) => {
     const snap = getCatalogSnapshot();
@@ -146,10 +129,6 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
   router.get(['/stores', '/proxy/stores'], handleListStores);
   router.get(['/stores/:id', '/proxy/stores/:id'], handleGetStoreProfile);
   router.patch(['/stores/:id', '/proxy/stores/:id'], requireAuth, handleUpdateStoreProfile);
-
-  // -------------------------------------------------------------------------
-  // Cart & Add-to-Cart Proxy (scoped per signed-in user)
-  // -------------------------------------------------------------------------
 
   const handleGetCart = (req: AuthenticatedRequest, res: express.Response) => {
     const db = getDb();
@@ -233,10 +212,6 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
     handleRemoveCartItem
   );
   router.delete(['/cart', '/proxy/cart'], requireAuth, handleClearCart);
-
-  // -------------------------------------------------------------------------
-  // Activity Notifications Proxy (scoped per signed-in user)
-  // -------------------------------------------------------------------------
 
   const handleListNotifications = async (req: AuthenticatedRequest, res: express.Response) => {
     try {

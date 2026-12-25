@@ -1,15 +1,3 @@
-/**
- * Authentication, CORS, BetterAuth & Role-Based Access Control (RBAC)
- *
- * Consolidated security module handling:
- * 1. Explicit credentialed CORS allowlist (no wildcard `*` on authenticated routes).
- * 2. Optional BetterAuth & Google OAuth configuration (`/api/better-auth`).
- * 3. Password hashing & timing-safe verification (`crypto.scryptSync`).
- * 4. 7-day JWT session tokens (HttpOnly `SameSite=None; Partitioned` cookie or Bearer header).
- * 5. Lightweight CSRF origin/custom-header check for cookie-authenticated mutations.
- * 6. Express middleware (`attachOptionalUser`, `requireAuth`, `requireRole`).
- */
-
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
@@ -31,10 +19,6 @@ import {
   type UserRecord,
   type UserRole,
 } from './db.js';
-
-// ---------------------------------------------------------------------------
-// 1. CORS Allowlist Middleware
-// ---------------------------------------------------------------------------
 
 export function getAllowedOrigins(): string[] {
   const origins = new Set<string>([
@@ -70,7 +54,6 @@ export function isAllowedOrigin(requestOrigin: string | undefined): boolean {
   if (allowed.includes(requestOrigin)) return true;
   try {
     const parsed = new URL(requestOrigin);
-    // Allow AI Studio & Vercel HTTPS preview/production subdomains
     if (
       parsed.protocol === 'https:' &&
       (parsed.hostname.endsWith('.run.app') ||
@@ -87,7 +70,6 @@ export function isAllowedOrigin(requestOrigin: string | undefined): boolean {
 export function createCorsMiddleware() {
   return cors({
     origin(requestOrigin, callback) {
-      // Allow same-origin / server-to-server requests with no Origin header
       if (!requestOrigin || isAllowedOrigin(requestOrigin)) {
         callback(null, true);
         return;
@@ -99,10 +81,6 @@ export function createCorsMiddleware() {
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
   });
 }
-
-// ---------------------------------------------------------------------------
-// 2. BetterAuth & Optional Google OAuth Setup
-// ---------------------------------------------------------------------------
 
 const EPHEMERAL_BETTER_AUTH_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -158,10 +136,6 @@ export function isGoogleOAuthConfigured(): boolean {
   );
 }
 
-// ---------------------------------------------------------------------------
-// 2b. Direct Google OAuth 2.0 (Authorization Code + PKCE + CSRF State)
-// ---------------------------------------------------------------------------
-
 export const OAUTH_STATE_COOKIE_NAME = 'oauth_state_nonce';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_USED_OAUTH_JTIS = 1000;
@@ -177,14 +151,14 @@ interface PendingGoogleState {
 }
 
 interface EncodedOAuthState {
-  j: string; // replay guard id
-  n: string; // sha256(cookieNonce)
-  v: string; // PKCE codeVerifier
+  j: string;
+  n: string;
+  v: string;
   r: 'customer' | 'manager';
-  m?: 'login' | 'register'; // auth intent
-  u: string; // redirectUri
-  o: string; // validated openerOrigin
-  e: number; // expiresAt ms
+  m?: 'login' | 'register';
+  u: string;
+  o: string;
+  e: number;
 }
 
 const oauthGlobal = globalThis as typeof globalThis & {
@@ -535,11 +509,6 @@ export async function getBetterAuthSession(headers: IncomingHttpHeaders) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 3. Password Hashing & JWT Helpers
-// ---------------------------------------------------------------------------
-
-// Fallback signing secret used only when JWT_SECRET is not provided in the environment.
 const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32).toString('hex');
 
 let warnedEphemeralJwt = false;
@@ -614,10 +583,6 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 4. Cookies, Token Extraction & CSRF Guard
-// ---------------------------------------------------------------------------
-
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   if (!cookieHeader) return {};
   const result: Record<string, string> = {};
@@ -674,10 +639,6 @@ function extractToken(req: Request): { token: string | null; viaCookie: boolean 
   return { token: null, viaCookie: false };
 }
 
-/**
- * Rejects cross-site write requests sent with cookies unless they include
- * our custom header (`X-Requested-With: GreenBasket`) or come from the same host.
- */
 function passesMutationCsrfCheck(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
@@ -699,10 +660,6 @@ function passesMutationCsrfCheck(req: Request): boolean {
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// 5. Request User Resolution & Express Middleware
-// ---------------------------------------------------------------------------
 
 async function resolveUserFromRequest(
   req: AuthenticatedRequest
@@ -728,8 +685,6 @@ async function resolveUserFromRequest(
       if (!found && payload.email) {
         found = (await findUserByEmailFromMongo(payload.email)) ?? undefined;
       }
-      // On stateless cold starts while MongoDB is disconnected, preserve a valid
-      // server-signed JWT session instead of falsely rejecting the user with 403.
       if (!found && getStorageEngine() !== 'mongodb' && payload.email) {
         const nowIso = new Date().toISOString();
         const recovered: UserRecord = {
@@ -765,7 +720,6 @@ async function resolveUserFromRequest(
     }
   }
 
-  // Only invoke BetterAuth session lookup if a BetterAuth cookie is actually present
   const cookieHeader = req.headers.cookie || '';
   if (cookieHeader.includes('better-auth')) {
     const baSession = await getBetterAuthSession(req.headers);
