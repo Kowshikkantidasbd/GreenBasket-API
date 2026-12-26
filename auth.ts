@@ -16,6 +16,7 @@ import {
   saveDb,
   toPublicUser,
   type PublicUser,
+  type StoreRecord,
   type UserRecord,
   type UserRole,
 } from './db.js';
@@ -625,6 +626,72 @@ export function clearSessionCookie(res: Response, req?: Request): void {
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${cookieAttrs}`
   );
+}
+
+const REG_BRIDGE_COOKIE_NAME = 'gb_reg_sync';
+const REG_BRIDGE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface RegistrationBridgePayload {
+  user: UserRecord;
+  store?: StoreRecord;
+  exp: number;
+}
+
+function getBridgeAesKey(): Buffer {
+  return crypto.createHash('sha256').update(`bridge:${getJwtSecret()}`).digest();
+}
+
+export function encodeRegistrationBridge(payload: { user: UserRecord; store?: StoreRecord }): string {
+  const data: RegistrationBridgePayload = {
+    user: payload.user,
+    ...(payload.store ? { store: payload.store } : {}),
+    exp: Date.now() + REG_BRIDGE_TTL_MS,
+  };
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getBridgeAesKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decodeRegistrationBridge(raw: string | undefined): { user: UserRecord; store?: StoreRecord } | null {
+  if (!raw) return null;
+  const parts = raw.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getBridgeAesKey(), iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as RegistrationBridgePayload;
+    if (!parsed?.user?.email || !parsed?.user?.passwordHash || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (parsed.exp <= Date.now()) return null;
+    return { user: parsed.user, store: parsed.store };
+  } catch {
+    return null;
+  }
+}
+
+export function setRegistrationBridgeCookie(
+  res: Response,
+  payload: { user: UserRecord; store?: StoreRecord },
+  req?: Request
+): void {
+  const cookieAttrs = isHttpsSessionContext(req) ? '; Secure; SameSite=None' : '; SameSite=Lax';
+  const token = encodeRegistrationBridge(payload);
+  res.append(
+    'Set-Cookie',
+    `${REG_BRIDGE_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${24 * 3600}; HttpOnly${cookieAttrs}`
+  );
+}
+
+export function readRegistrationBridgeCookie(req: Request): { user: UserRecord; store?: StoreRecord } | null {
+  const cookies = parseCookies(req.headers.cookie);
+  return decodeRegistrationBridge(cookies[REG_BRIDGE_COOKIE_NAME]);
 }
 
 function extractToken(req: Request): { token: string | null; viaCookie: boolean } {

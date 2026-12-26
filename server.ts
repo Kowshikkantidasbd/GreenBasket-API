@@ -18,9 +18,11 @@ import {
   isGoogleOAuthConfigured,
   OAUTH_STATE_COOKIE_NAME,
   parseCookieValue,
+  readRegistrationBridgeCookie,
   renderOAuthCallbackHtml,
   requireAuth,
   requireRole,
+  setRegistrationBridgeCookie,
   setSessionCookie,
   signAuthToken,
   verifyPassword,
@@ -643,6 +645,9 @@ export async function createApp(): Promise<express.Express> {
       }
 
       const publicUser = toPublicUser(newUser);
+      if (getStorageEngine() !== 'mongodb') {
+        setRegistrationBridgeCookie(res, { user: newUser, store: newStore }, req);
+      }
       if (shouldAutoSignIn) {
         const token = signAuthToken(publicUser);
         setSessionCookie(res, token, req);
@@ -682,6 +687,9 @@ export async function createApp(): Promise<express.Express> {
     }
 
     const publicUser = toPublicUser(newCustomer);
+    if (getStorageEngine() !== 'mongodb') {
+      setRegistrationBridgeCookie(res, { user: newCustomer }, req);
+    }
     if (shouldAutoSignIn) {
       const token = signAuthToken(publicUser);
       setSessionCookie(res, token, req);
@@ -711,10 +719,22 @@ export async function createApp(): Promise<express.Express> {
 
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
     const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
-    const existing =
+    let existing =
       (await findUserByEmailFromMongo(cleanEmail)) ||
       db.users.find((u) => u.email.toLowerCase() === cleanEmail);
     const nowIso = new Date().toISOString();
+
+    if (!existing && getStorageEngine() !== 'mongodb') {
+      const bridged = readRegistrationBridgeCookie(req);
+      if (bridged && bridged.user.email.toLowerCase() === cleanEmail) {
+        if (bridged.store && !db.stores.some((s) => s._id === bridged.store!._id)) {
+          db.stores.push(bridged.store);
+        }
+        db.users.push(bridged.user);
+        saveDb(db);
+        existing = bridged.user;
+      }
+    }
 
     const passcodeMatches = Boolean(
       envPasscode &&

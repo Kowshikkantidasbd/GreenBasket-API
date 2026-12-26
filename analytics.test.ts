@@ -14,6 +14,8 @@ import {
   attachOptionalUser,
   consumeGoogleOAuthState,
   createGoogleAuthUrl,
+  decodeRegistrationBridge,
+  encodeRegistrationBridge,
   signAuthToken,
   verifyAuthToken,
 } from './auth.js';
@@ -310,6 +312,28 @@ test('streamGroceryAssistant blocks credential and secret extraction queries wit
   assert.match(result.reply, /security reasons|cannot access or share/i);
   assert.equal(streamed, result.reply);
   assert.deepEqual(result.suggestedProductIds, []);
+});
+
+test('encodeRegistrationBridge and decodeRegistrationBridge preserve user across cold-start instances', () => {
+  const token = encodeRegistrationBridge({
+    user: {
+      _id: 'user_bridge_1',
+      name: 'Bridge Manager',
+      email: 'bridge@example.com',
+      passwordHash: 'salt:hash',
+      authProvider: 'password',
+      photoUrl: '',
+      role: 'manager',
+      storeId: 'store_bridge_1',
+      storeName: 'Bridge Market',
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  });
+  const decoded = decodeRegistrationBridge(token);
+  assert.equal(decoded?.user.email, 'bridge@example.com');
+  assert.equal(decoded?.user.storeId, 'store_bridge_1');
+  assert.equal(decodeRegistrationBridge(`${token}tampered`), null);
 });
 
 test('attachOptionalUser cold-start recovery restores req.user without pushing empty passwordHash user to db.users', async () => {
