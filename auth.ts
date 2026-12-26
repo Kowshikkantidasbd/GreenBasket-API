@@ -584,6 +584,31 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
   }
 }
 
+export function signPasswordResetToken(email: string): string {
+  return jwt.sign(
+    { purpose: 'password-reset', email: email.trim().toLowerCase() },
+    getJwtSecret(),
+    { expiresIn: '10m' }
+  );
+}
+
+export function verifyPasswordResetToken(token: string, expectedEmail: string): boolean {
+  try {
+    const decoded = jwt.verify(token, getJwtSecret()) as {
+      purpose?: string;
+      email?: string;
+    };
+    return Boolean(
+      decoded &&
+        decoded.purpose === 'password-reset' &&
+        decoded.email &&
+        decoded.email.toLowerCase() === expectedEmail.trim().toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
+
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   if (!cookieHeader) return {};
   const result: Record<string, string> = {};

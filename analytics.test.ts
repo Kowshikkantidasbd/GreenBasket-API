@@ -17,7 +17,9 @@ import {
   decodeRegistrationBridge,
   encodeRegistrationBridge,
   signAuthToken,
+  signPasswordResetToken,
   verifyAuthToken,
+  verifyPasswordResetToken,
 } from './auth.js';
 import {
   extractDbNameFromMongoCaseError,
@@ -366,6 +368,13 @@ test('attachOptionalUser cold-start recovery restores req.user without pushing e
     db.users.some((u) => u.email.toLowerCase() === email),
     false
   );
+});
+
+test('signPasswordResetToken validates matching email statelessly across instances', () => {
+  const token = signPasswordResetToken('user@example.com');
+  assert.equal(verifyPasswordResetToken(token, 'USER@example.com'), true);
+  assert.equal(verifyPasswordResetToken(token, 'other@example.com'), false);
+  assert.equal(verifyPasswordResetToken('invalid.token', 'user@example.com'), false);
 });
 
 test('signAuthToken preserves safe display and store claims for cold-start session recovery', () => {

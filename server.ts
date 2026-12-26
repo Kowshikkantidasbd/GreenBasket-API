@@ -25,7 +25,9 @@ import {
   setRegistrationBridgeCookie,
   setSessionCookie,
   signAuthToken,
+  signPasswordResetToken,
   verifyPassword,
+  verifyPasswordResetToken,
   type AuthenticatedRequest,
 } from './auth.js';
 import {
@@ -782,7 +784,7 @@ export async function createApp(): Promise<express.Express> {
         message:
           existing.authProvider === 'password'
             ? 'Session expired before database sync completed. Please create your account again.'
-            : 'This account uses Google Sign-In. Please click "Continue with Google".',
+            : 'This account uses Google Sign-In. Click "Continue with Google", or use "Forgot Password?" to set a password.',
       });
       return;
     }
@@ -823,8 +825,6 @@ export async function createApp(): Promise<express.Express> {
     });
   });
 
-  const pendingPasswordResets = new Map<string, { email: string; expiresAt: number }>();
-
   app.post('/api/auth/forgot-password', async (req, res) => {
     const db = getDb();
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
@@ -836,12 +836,14 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
 
-    const now = Date.now();
-    for (const [k, v] of pendingPasswordResets.entries()) {
-      if (v.expiresAt <= now) pendingPasswordResets.delete(k);
+    let user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (!user) {
+      const fromMongo = await findUserByEmailFromMongo(cleanEmail);
+      if (fromMongo) {
+        db.users.push(fromMongo);
+        user = fromMongo;
+      }
     }
-
-    const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
     if (!user) {
       res.json({ message: 'If an account matches that email, password reset instructions have been processed.' });
       return;
@@ -854,8 +856,7 @@ export async function createApp(): Promise<express.Express> {
     }
 
     if (newPassword) {
-      const entry = resetToken ? pendingPasswordResets.get(resetToken) : undefined;
-      if (!entry || entry.email !== cleanEmail || entry.expiresAt <= now) {
+      if (!resetToken || !verifyPasswordResetToken(resetToken, cleanEmail)) {
         res.status(400).json({ message: 'Reset session expired or invalid. Please verify your email again.' });
         return;
       }
@@ -864,15 +865,14 @@ export async function createApp(): Promise<express.Express> {
         res.status(400).json({ message: check.errors[0] });
         return;
       }
-      pendingPasswordResets.delete(resetToken);
       user.passwordHash = hashPassword(newPassword);
+      user.authProvider = 'password';
       await saveDbAndSync(db, { user });
       res.json({ message: 'Your password has been updated. You can now log in.' });
       return;
     }
 
-    const issuedToken = crypto.randomBytes(24).toString('hex');
-    pendingPasswordResets.set(issuedToken, { email: cleanEmail, expiresAt: now + 10 * 60 * 1000 });
+    const issuedToken = signPasswordResetToken(cleanEmail);
     res.json({
       message: 'Account verified. Enter your new password below to complete the reset.',
       canReset: true,
