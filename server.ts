@@ -43,9 +43,10 @@ import {
   getMongoDiagnostics,
   getStorageEngine,
   initDb,
-  saveDb,
+  refreshMongoCacheIfStale,
   saveDbAndSync,
   toPublicUser,
+  type CouponRecord,
   type OrderRecord,
   type OrderStatus,
   type PaymentMethod,
@@ -211,6 +212,13 @@ export async function createApp(): Promise<express.Express> {
   };
   const aiRateLimiter = createRateLimiter(25, 60_000);
   const newsletterSubscribers = new Set<string>();
+
+  app.use('/api', async (req, _res, next) => {
+    if (req.method === 'GET' && !req.path.startsWith('/health')) {
+      await refreshMongoCacheIfStale();
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     const db = getDb();
@@ -1288,7 +1296,7 @@ export async function createApp(): Promise<express.Express> {
       });
       saved = true;
     }
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { wishlistUserId: req.user!._id });
     const ids = db.wishlists
       .filter((w) => w.userId === req.user!._id)
       .map((w) => w.productId);
@@ -1446,6 +1454,10 @@ export async function createApp(): Promise<express.Express> {
       : [primaryTxn];
     const nowIso = new Date().toISOString();
     const newlyPaidOrders: OrderRecord[] = [];
+    const touchedOrders: OrderRecord[] = [];
+    const touchedProducts: ProductRecord[] = [];
+    let touchedCoupon: CouponRecord | undefined;
+    let clearCartUserId: string | undefined;
 
     for (const txn of groupTxns) {
       const order = db.orders.find((o) => o._id === txn.orderId);
@@ -1465,17 +1477,22 @@ export async function createApp(): Promise<express.Express> {
             }
             order.updatedAt = nowIso;
             newlyPaidOrders.push(order);
+            touchedOrders.push(order);
             for (const item of order.items) {
               const prod = db.products.find((p) => p._id === item.productId);
               if (prod) {
                 prod.stock = Math.max(0, prod.stock - item.quantity);
+                touchedProducts.push(prod);
               }
             }
             if (order.couponCode && order.discountAmount > 0) {
               const coupon = db.coupons.find(
                 (c) => c.code.toUpperCase() === order.couponCode?.toUpperCase()
               );
-              if (coupon) coupon.usedCount += 1;
+              if (coupon) {
+                coupon.usedCount += 1;
+                touchedCoupon = coupon;
+              }
             }
           }
         }
@@ -1485,6 +1502,7 @@ export async function createApp(): Promise<express.Express> {
         });
         if (shouldClearCart) {
           db.carts[txn.customerId] = [];
+          clearCartUserId = txn.customerId;
         }
       } else if (mode === 'fail') {
         if (!wasAlreadyPaid) {
@@ -1493,6 +1511,7 @@ export async function createApp(): Promise<express.Express> {
             order.paymentStatus = 'Failed';
             order.orderStatus = 'Cancelled';
             order.updatedAt = nowIso;
+            touchedOrders.push(order);
           }
         }
       } else if (mode === 'cancel') {
@@ -1502,12 +1521,19 @@ export async function createApp(): Promise<express.Express> {
             order.paymentStatus = 'Cancelled';
             order.orderStatus = 'Cancelled';
             order.updatedAt = nowIso;
+            touchedOrders.push(order);
           }
         }
       }
     }
 
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, {
+      orders: touchedOrders,
+      transactions: groupTxns,
+      products: touchedProducts,
+      coupon: touchedCoupon,
+      cartUserId: clearCartUserId,
+    });
     if (newlyPaidOrders.length > 0) {
       notifyOrderPlaced(db, newlyPaidOrders);
     }
@@ -1712,7 +1738,13 @@ export async function createApp(): Promise<express.Express> {
       if (checkoutSource !== 'buynow') {
         db.carts[req.user!._id] = [];
       }
-      await saveDbAndSync(db);
+      await saveDbAndSync(db, {
+        orders: createdOrders,
+        transactions: createdTransactions,
+        products: validatedItems.map((vi) => vi.product),
+        coupon: coupon && createdOrders.some((o) => o.discountAmount > 0) ? coupon : undefined,
+        cartUserId: checkoutSource !== 'buynow' ? req.user!._id : undefined,
+      });
       notifyOrderPlaced(db, createdOrders);
 
       res.status(201).json({
@@ -1746,7 +1778,10 @@ export async function createApp(): Promise<express.Express> {
         txn.gatewaySessionId = gatewaySessionId;
         db.transactions.unshift(txn);
       }
-      await saveDbAndSync(db);
+      await saveDbAndSync(db, {
+        orders: createdOrders,
+        transactions: createdTransactions,
+      });
 
       res.status(201).json({
         orders: createdOrders,
@@ -1860,11 +1895,15 @@ export async function createApp(): Promise<express.Express> {
     }
     order.orderStatus = 'Cancelled';
     order.updatedAt = new Date().toISOString();
+    const restockedProducts: ProductRecord[] = [];
     for (const item of order.items) {
       const prod = db.products.find((p) => p._id === item.productId);
-      if (prod) prod.stock += item.quantity;
+      if (prod) {
+        prod.stock += item.quantity;
+        restockedProducts.push(prod);
+      }
     }
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { orders: [order], products: restockedProducts });
     for (const sellerId of getStoreManagerRecipientIds(db, order.storeId)) {
       if (sellerId === order.customerId) continue;
       void addNotificationForUser(sellerId, {
@@ -1910,7 +1949,7 @@ export async function createApp(): Promise<express.Express> {
       createdAt: new Date().toISOString(),
     };
     db.reviews.unshift(review);
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { review });
     res.status(201).json({ review });
   });
 
@@ -1992,7 +2031,7 @@ export async function createApp(): Promise<express.Express> {
         createdAt: new Date().toISOString(),
       };
       db.products.unshift(product);
-      await saveDbAndSync(db);
+      await saveDbAndSync(db, { product, store, user: updatedUser });
 
       let publicUser: PublicUser | undefined;
       let refreshedToken: string | undefined;
@@ -2043,7 +2082,7 @@ export async function createApp(): Promise<express.Express> {
       if (typeof imageUrl === 'string' && imageUrl.trim() && isSafeHttpUrl(imageUrl.trim())) {
         product.imageUrl = imageUrl.trim();
       }
-      await saveDbAndSync(db);
+      await saveDbAndSync(db, { product });
       res.json({ product });
     }
   );
@@ -2062,8 +2101,8 @@ export async function createApp(): Promise<express.Express> {
         res.status(404).json({ message: 'Product not found in your assigned store.' });
         return;
       }
-      db.products.splice(idx, 1);
-      await saveDbAndSync(db);
+      const [removedProduct] = db.products.splice(idx, 1);
+      await saveDbAndSync(db, { deleteProductId: removedProduct._id });
       res.json({ ok: true });
     }
   );
@@ -2099,6 +2138,7 @@ export async function createApp(): Promise<express.Express> {
       const previousStatus = order.orderStatus;
       order.orderStatus = nextStatus;
       const nowIso = new Date().toISOString();
+      let updatedTxn: TransactionRecord | undefined;
       if (nextStatus === 'Delivered' && order.paymentMethod === 'COD') {
         order.paymentStatus = 'Paid';
         order.paidAt = order.paidAt || nowIso;
@@ -2106,10 +2146,14 @@ export async function createApp(): Promise<express.Express> {
         if (txn) {
           txn.paymentStatus = 'Paid';
           txn.paidAt = txn.paidAt || nowIso;
+          updatedTxn = txn;
         }
       }
       order.updatedAt = nowIso;
-      await saveDbAndSync(db);
+      await saveDbAndSync(db, {
+        orders: [order],
+        ...(updatedTxn ? { transactions: [updatedTxn] } : {}),
+      });
 
       if (previousStatus !== nextStatus) {
         let customerMessage = `Order #${order.orderNumber} from ${order.storeName} is now ${nextStatus}.`;
@@ -2234,7 +2278,7 @@ export async function createApp(): Promise<express.Express> {
       createdAt: new Date().toISOString(),
     };
     db.coupons.unshift(coupon);
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { coupon });
     res.status(201).json({ coupon });
   });
 

@@ -530,6 +530,34 @@ export async function ensureMongoConnected(): Promise<boolean> {
   return mongoConnectInFlight;
 }
 
+function escapeRegexLiteral(val: string): string {
+  return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function userRecordTimestamp(u: Pick<UserRecord, 'lastLoginAt' | 'createdAt'>): number {
+  const ts = Date.parse(u.lastLoginAt || u.createdAt || '');
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function pickCanonicalUserRecord(candidates: UserRecord[]): UserRecord | null {
+  if (candidates.length === 0) return null;
+  let best = candidates[0];
+  let bestScore = (best.isActive ? 4 : 0) + (hasValidPasswordHash(best.passwordHash) ? 2 : 0);
+  let bestTs = userRecordTimestamp(best);
+
+  for (let i = 1; i < candidates.length; i++) {
+    const cur = candidates[i];
+    const score = (cur.isActive ? 4 : 0) + (hasValidPasswordHash(cur.passwordHash) ? 2 : 0);
+    const ts = userRecordTimestamp(cur);
+    if (score > bestScore || (score === bestScore && ts >= bestTs)) {
+      best = cur;
+      bestScore = score;
+      bestTs = ts;
+    }
+  }
+  return best;
+}
+
 export async function findUserByEmailFromMongo(email: string): Promise<UserRecord | null> {
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail) return null;
@@ -538,13 +566,20 @@ export async function findUserByEmailFromMongo(email: string): Promise<UserRecor
   }
   if (!mongoDb) return null;
   try {
-    const found = await mongoDb.collection<UserRecord>('users').findOne({ email: cleanEmail } as never);
+    const col = mongoDb.collection<UserRecord>('users');
+    let matches = await col.find({ email: cleanEmail } as never).toArray();
+    if (matches.length === 0) {
+      matches = await col
+        .find({ email: { $regex: `^${escapeRegexLiteral(cleanEmail)}$`, $options: 'i' } } as never)
+        .toArray();
+    }
+    const found = pickCanonicalUserRecord(matches);
     if (found) {
+      const normalizedFound: UserRecord = { ...found, email: cleanEmail };
       const db = getDb();
-      const idx = db.users.findIndex((u) => u._id === found._id || u.email.toLowerCase() === cleanEmail);
-      if (idx >= 0) db.users[idx] = found;
-      else db.users.push(found);
-      return found;
+      db.users = db.users.filter((u) => u._id !== normalizedFound._id && u.email.toLowerCase() !== cleanEmail);
+      db.users.push(normalizedFound);
+      return normalizedFound;
     }
     return null;
   } catch (err) {
@@ -905,10 +940,24 @@ export async function aggregateCustomerOverviewMongo(customerId: string): Promis
   };
 }
 
-export async function upsertAuthRecordsToMongo(targets: {
+export interface MongoSyncTargets {
   user?: UserRecord;
   store?: StoreRecord;
-}): Promise<void> {
+  cartUserId?: string;
+  wishlistUserId?: string;
+  product?: ProductRecord;
+  deleteProductId?: string;
+  products?: ProductRecord[];
+  orders?: OrderRecord[];
+  transactions?: TransactionRecord[];
+  coupon?: CouponRecord;
+  review?: ReviewRecord;
+}
+
+export async function upsertAuthRecordsToMongo(
+  targets: MongoSyncTargets,
+  schema?: DatabaseSchema
+): Promise<void> {
   if (!mongoDb) return;
   const runUpsert = async (db: Db) => {
     const tasks: Promise<unknown>[] = [];
@@ -922,12 +971,105 @@ export async function upsertAuthRecordsToMongo(targets: {
       );
     }
     if (targets.user) {
+      const cleanEmail = targets.user.email.trim().toLowerCase();
+      const userDoc: UserRecord = { ...targets.user, email: cleanEmail };
       tasks.push(
-        db.collection<UserRecord>('users').replaceOne(
-          { _id: targets.user._id } as never,
-          targets.user,
+        (async () => {
+          const usersCol = db.collection<UserRecord>('users');
+          await usersCol.replaceOne({ _id: userDoc._id } as never, userDoc, { upsert: true });
+          await usersCol.deleteMany({
+            _id: { $ne: userDoc._id },
+            email: { $regex: `^${escapeRegexLiteral(cleanEmail)}$`, $options: 'i' },
+          } as never);
+        })()
+      );
+    }
+    if (targets.product) {
+      tasks.push(
+        db.collection<ProductRecord>('products').replaceOne(
+          { _id: targets.product._id } as never,
+          targets.product,
           { upsert: true }
         )
+      );
+    }
+    if (targets.deleteProductId) {
+      tasks.push(
+        db.collection<ProductRecord>('products').deleteOne({ _id: targets.deleteProductId } as never)
+      );
+    }
+    if (targets.products && targets.products.length > 0) {
+      for (const prod of targets.products) {
+        tasks.push(
+          db.collection<ProductRecord>('products').replaceOne(
+            { _id: prod._id } as never,
+            prod,
+            { upsert: true }
+          )
+        );
+      }
+    }
+    if (targets.orders && targets.orders.length > 0) {
+      for (const ord of targets.orders) {
+        tasks.push(
+          db.collection<OrderRecord>('orders').replaceOne(
+            { _id: ord._id } as never,
+            ord,
+            { upsert: true }
+          )
+        );
+      }
+    }
+    if (targets.transactions && targets.transactions.length > 0) {
+      for (const txn of targets.transactions) {
+        tasks.push(
+          db.collection<TransactionRecord>('transactions').replaceOne(
+            { _id: txn._id } as never,
+            txn,
+            { upsert: true }
+          )
+        );
+      }
+    }
+    if (targets.coupon) {
+      tasks.push(
+        db.collection<CouponRecord>('coupons').replaceOne(
+          { _id: targets.coupon._id } as never,
+          targets.coupon,
+          { upsert: true }
+        )
+      );
+    }
+    if (targets.review) {
+      tasks.push(
+        db.collection<ReviewRecord>('reviews').replaceOne(
+          { _id: targets.review._id } as never,
+          targets.review,
+          { upsert: true }
+        )
+      );
+    }
+    if (targets.cartUserId && schema) {
+      const uid = targets.cartUserId;
+      tasks.push(
+        db.collection<CartDoc>('carts').replaceOne(
+          { _id: uid } as never,
+          { _id: uid, items: schema.carts[uid] ?? [] } as never,
+          { upsert: true }
+        )
+      );
+    }
+    if (targets.wishlistUserId && schema) {
+      const uid = targets.wishlistUserId;
+      const userItems = schema.wishlists.filter((w) => w.userId === uid);
+      tasks.push(
+        (async () => {
+          const col = db.collection('wishlists');
+          await col.deleteMany({ userId: uid });
+          if (userItems.length > 0) {
+            await col.insertMany(userItems.map((w) => ({ ...w })));
+          }
+        })()
       );
     }
     await Promise.all(tasks);
@@ -945,20 +1087,102 @@ export async function upsertAuthRecordsToMongo(targets: {
   }
 }
 
+function hasGranularMongoTargets(targets?: MongoSyncTargets): boolean {
+  if (!targets) return false;
+  return Boolean(
+    targets.user ||
+      targets.store ||
+      targets.cartUserId ||
+      targets.wishlistUserId ||
+      targets.product ||
+      targets.deleteProductId ||
+      (targets.products && targets.products.length > 0) ||
+      (targets.orders && targets.orders.length > 0) ||
+      (targets.transactions && targets.transactions.length > 0) ||
+      targets.coupon ||
+      targets.review
+  );
+}
+
+let mongoCacheSyncAt = 0;
+let mongoCacheSyncInFlight: Promise<void> | null = null;
+const MONGO_CACHE_TTL_MS = 1500;
+
+export async function refreshMongoCacheIfStale(force = false): Promise<void> {
+  if (!mongoDb || activeEngine !== 'mongodb') return;
+  const now = Date.now();
+  if (!force && now - mongoCacheSyncAt < MONGO_CACHE_TTL_MS) return;
+  if (mongoCacheSyncInFlight) return mongoCacheSyncInFlight;
+
+  mongoCacheSyncInFlight = (async () => {
+    try {
+      const [users, stores, products, orders, transactions, coupons, reviews, wishlists, cartDocs] =
+        await Promise.all([
+          mongoDb!.collection('users').find({}).toArray(),
+          mongoDb!.collection('stores').find({}).toArray(),
+          mongoDb!.collection('products').find({}).toArray(),
+          mongoDb!.collection('orders').find({}).toArray(),
+          mongoDb!.collection('transactions').find({}).toArray(),
+          mongoDb!.collection('coupons').find({}).toArray(),
+          mongoDb!.collection('reviews').find({}).toArray(),
+          mongoDb!.collection('wishlists').find({}).toArray(),
+          mongoDb!.collection<CartDoc>('carts').find({}).toArray(),
+        ]);
+
+      const current = getDb();
+      if (users.length > 0) {
+        const byEmail = new Map<string, UserRecord[]>();
+        for (const rawUser of users as unknown as UserRecord[]) {
+          const emailKey = String(rawUser.email || '').trim().toLowerCase();
+          if (!emailKey) continue;
+          const bucket = byEmail.get(emailKey);
+          if (bucket) bucket.push(rawUser);
+          else byEmail.set(emailKey, [rawUser]);
+        }
+        const mergedUsers: UserRecord[] = [];
+        for (const bucket of byEmail.values()) {
+          const best = pickCanonicalUserRecord(bucket);
+          if (best) mergedUsers.push(best);
+        }
+        if (mergedUsers.length > 0) current.users = mergedUsers;
+      }
+      if (stores.length > 0) current.stores = stores as unknown as StoreRecord[];
+      if (products.length > 0) current.products = products as unknown as ProductRecord[];
+      current.orders = orders as unknown as OrderRecord[];
+      current.transactions = transactions as unknown as TransactionRecord[];
+      if (coupons.length > 0) current.coupons = coupons as unknown as CouponRecord[];
+      current.reviews = reviews as unknown as ReviewRecord[];
+      current.wishlists = wishlists.map(({ _id: _ignored, ...rest }) => rest) as unknown as WishlistItem[];
+      const carts: Record<string, CartItem[]> = {};
+      for (const doc of cartDocs) carts[doc._id] = doc.items || [];
+      current.carts = carts;
+      catalogRevision += 1;
+      mongoCacheSyncAt = Date.now();
+    } catch {
+      // Non-fatal; serve cached snapshot
+    } finally {
+      mongoCacheSyncInFlight = null;
+    }
+  })();
+
+  return mongoCacheSyncInFlight;
+}
+
 export async function saveDbAndSync(
   db: DatabaseSchema,
-  targets?: { user?: UserRecord; store?: StoreRecord }
+  targets?: MongoSyncTargets
 ): Promise<void> {
   if (!mongoDb && isMongoConfigured()) {
     await ensureMongoConnected();
   }
   if (mongoDb) {
     activeEngine = 'mongodb';
-    if (targets?.user || targets?.store) {
-      await upsertAuthRecordsToMongo(targets);
+    if (hasGranularMongoTargets(targets)) {
+      await upsertAuthRecordsToMongo(targets!, db);
     } else {
       await syncAllCollectionsToMongo(db);
     }
+    mongoCacheSyncAt = Date.now();
   } else if (process.env.NODE_ENV === 'production') {
     console.warn('WARNING: Running in production without connected MongoDB — data is using local JSON fallback.');
   }
@@ -2073,7 +2297,9 @@ function syncDbIntegrity(schema: DatabaseSchema): boolean {
       mutated = true;
       const prevScore = (prev.isActive ? 2 : 0) + (hasValidPasswordHash(prev.passwordHash) ? 1 : 0);
       const nextScore = (user.isActive ? 2 : 0) + (hasValidPasswordHash(user.passwordHash) ? 1 : 0);
-      if (nextScore > prevScore) {
+      const prevTs = userRecordTimestamp(prev);
+      const nextTs = userRecordTimestamp(user);
+      if (nextScore > prevScore || (nextScore === prevScore && nextTs >= prevTs)) {
         userByEmail.set(cleanEmail, user);
       }
     }

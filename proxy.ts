@@ -148,7 +148,7 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
       sanitized.push(toSanitizedCartItem(product, item?.quantity));
     }
     db.carts[req.user!._id] = sanitized;
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { cartUserId: req.user!._id });
     res.json({ items: sanitized });
   };
 
@@ -179,7 +179,7 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
       userCart.push(toSanitizedCartItem(product, requestedQty));
     }
     db.carts[req.user!._id] = userCart;
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { cartUserId: req.user!._id });
     res.status(200).json({ items: userCart });
   };
 
@@ -192,14 +192,14 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
     const db = getDb();
     const nextCart = (db.carts[req.user!._id] ?? []).filter((i) => i.productId !== productId);
     db.carts[req.user!._id] = nextCart;
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { cartUserId: req.user!._id });
     res.json({ items: nextCart });
   };
 
   const handleClearCart = async (req: AuthenticatedRequest, res: express.Response) => {
     const db = getDb();
     db.carts[req.user!._id] = [];
-    await saveDbAndSync(db);
+    await saveDbAndSync(db, { cartUserId: req.user!._id });
     res.json({ items: [] });
   };
 
