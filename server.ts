@@ -361,6 +361,7 @@ export async function createApp(): Promise<express.Express> {
           name: profile.name,
           email: normalizedGoogleEmail,
           passwordHash: '',
+          authProvider: 'google',
           photoUrl: isSafeHttpUrl(profile.photoUrl) ? profile.photoUrl : '',
           role: pending.role,
           storeId,
@@ -623,6 +624,7 @@ export async function createApp(): Promise<express.Express> {
         name: cleanName,
         email: cleanEmail,
         passwordHash: hashPassword(cleanPassword),
+        authProvider: 'password',
         photoUrl: cleanPhoto,
         role: 'manager',
         storeId: newStore._id,
@@ -664,6 +666,7 @@ export async function createApp(): Promise<express.Express> {
       name: cleanName,
       email: cleanEmail,
       passwordHash: hashPassword(cleanPassword),
+      authProvider: 'password',
       photoUrl: cleanPhoto,
       role: 'customer',
       isActive: true,
@@ -756,7 +759,10 @@ export async function createApp(): Promise<express.Express> {
     }
     if (!existing.passwordHash) {
       res.status(401).json({
-        message: 'This account uses Google Sign-In. Please click "Continue with Google".',
+        message:
+          existing.authProvider === 'password'
+            ? 'Session expired before database sync completed. Please create your account again.'
+            : 'This account uses Google Sign-In. Please click "Continue with Google".',
       });
       return;
     }

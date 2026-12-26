@@ -11,6 +11,7 @@ import {
   streamGroceryAssistant,
 } from './services.js';
 import {
+  attachOptionalUser,
   consumeGoogleOAuthState,
   createGoogleAuthUrl,
   signAuthToken,
@@ -18,6 +19,7 @@ import {
 } from './auth.js';
 import {
   extractDbNameFromMongoCaseError,
+  getDb,
   resolveExistingDbNameCase,
   type OrderRecord,
   type ProductRecord,
@@ -308,6 +310,38 @@ test('streamGroceryAssistant blocks credential and secret extraction queries wit
   assert.match(result.reply, /security reasons|cannot access or share/i);
   assert.equal(streamed, result.reply);
   assert.deepEqual(result.suggestedProductIds, []);
+});
+
+test('attachOptionalUser cold-start recovery restores req.user without pushing empty passwordHash user to db.users', async () => {
+  const db = getDb();
+  const prevCount = db.users.length;
+  const email = `cold.test.${Date.now()}@example.com`;
+  const token = signAuthToken({
+    _id: 'user_cold_test',
+    name: 'Cold Test',
+    email,
+    photoUrl: '',
+    role: 'manager',
+    storeId: 'store_cold',
+    storeName: 'Cold Store',
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  });
+  const req = {
+    headers: { authorization: `Bearer ${token}` },
+  } as unknown as Parameters<typeof attachOptionalUser>[0];
+  let nextCalled = false;
+  await attachOptionalUser(req, {} as Parameters<typeof attachOptionalUser>[1], () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, true);
+  assert.equal(req.user?.email, email);
+  assert.equal(req.user?.role, 'manager');
+  assert.equal(db.users.length, prevCount);
+  assert.equal(
+    db.users.some((u) => u.email.toLowerCase() === email),
+    false
+  );
 });
 
 test('signAuthToken preserves safe display and store claims for cold-start session recovery', () => {

@@ -24,6 +24,7 @@ export interface UserRecord {
   name: string;
   email: string;
   passwordHash: string;
+  authProvider?: 'password' | 'google';
   photoUrl: string;
   coverPhotoUrl?: string;
   role: UserRole;

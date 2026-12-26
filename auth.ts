@@ -687,11 +687,10 @@ async function resolveUserFromRequest(
       }
       if (!found && getStorageEngine() !== 'mongodb' && payload.email) {
         const nowIso = new Date().toISOString();
-        const recovered: UserRecord = {
+        const recoveredUser: PublicUser = {
           _id: payload.sub,
           name: payload.name || payload.email.split('@')[0] || 'GreenBasket User',
           email: payload.email.trim().toLowerCase(),
-          passwordHash: '',
           photoUrl: '',
           role: payload.role,
           ...(payload.storeId ? { storeId: payload.storeId } : {}),
@@ -700,8 +699,11 @@ async function resolveUserFromRequest(
           createdAt: nowIso,
           lastLoginAt: nowIso,
         };
-        db.users.push(recovered);
-        found = recovered;
+        req.user = recoveredUser;
+        req._authResolved = true;
+        req._authViaCookie = viaCookie;
+        req._authHasAuth = true;
+        return { user: recoveredUser, viaCookie, hasAuth: true };
       }
       if (found && found.isActive) {
         const user = toPublicUser(found);
@@ -732,6 +734,7 @@ async function resolveUserFromRequest(
           name: baSession.user.name || 'GreenBasket User',
           email,
           passwordHash: '',
+          authProvider: 'google',
           photoUrl: baSession.user.image || '',
           role: 'customer',
           isActive: true,
