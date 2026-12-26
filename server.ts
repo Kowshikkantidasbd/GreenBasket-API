@@ -731,7 +731,7 @@ export async function createApp(): Promise<express.Express> {
           db.stores.push(bridged.store);
         }
         db.users.push(bridged.user);
-        saveDb(db);
+        await saveDbAndSync(db, { user: bridged.user, store: bridged.store });
         existing = bridged.user;
       }
     }
@@ -825,7 +825,7 @@ export async function createApp(): Promise<express.Express> {
 
   const pendingPasswordResets = new Map<string, { email: string; expiresAt: number }>();
 
-  app.post('/api/auth/forgot-password', (req, res) => {
+  app.post('/api/auth/forgot-password', async (req, res) => {
     const db = getDb();
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
     const newPassword = String(req.body?.newPassword || '');
@@ -866,7 +866,7 @@ export async function createApp(): Promise<express.Express> {
       }
       pendingPasswordResets.delete(resetToken);
       user.passwordHash = hashPassword(newPassword);
-      saveDb(db);
+      await saveDbAndSync(db, { user });
       res.json({ message: 'Your password has been updated. You can now log in.' });
       return;
     }
@@ -1266,7 +1266,7 @@ export async function createApp(): Promise<express.Express> {
     res.json({ productIds: ids, products });
   });
 
-  app.post('/api/wishlist/toggle', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/wishlist/toggle', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const productId = String(req.body?.productId || '');
     if (!db.products.some((p) => p._id === productId)) {
@@ -1288,7 +1288,7 @@ export async function createApp(): Promise<express.Express> {
       });
       saved = true;
     }
-    saveDb(db);
+    await saveDbAndSync(db);
     const ids = db.wishlists
       .filter((w) => w.userId === req.user!._id)
       .map((w) => w.productId);
@@ -1430,12 +1430,12 @@ export async function createApp(): Promise<express.Express> {
     return { store, updatedUser, mutated };
   };
 
-  const finalizeTransactionGroup = (
+  const finalizeTransactionGroup = async (
     db: ReturnType<typeof getDb>,
     primaryTranId: string,
     mode: 'success' | 'fail' | 'cancel',
     verifiedGatewaySessionId?: string
-  ): { primaryTxn: TransactionRecord | null; primaryOrder: OrderRecord | null; groupTxns: TransactionRecord[] } => {
+  ): Promise<{ primaryTxn: TransactionRecord | null; primaryOrder: OrderRecord | null; groupTxns: TransactionRecord[] }> => {
     const primaryTxn = db.transactions.find((t) => t.transactionId === primaryTranId) || null;
     if (!primaryTxn) {
       return { primaryTxn: null, primaryOrder: null, groupTxns: [] };
@@ -1507,7 +1507,7 @@ export async function createApp(): Promise<express.Express> {
       }
     }
 
-    saveDb(db);
+    await saveDbAndSync(db);
     if (newlyPaidOrders.length > 0) {
       notifyOrderPlaced(db, newlyPaidOrders);
     }
@@ -1712,7 +1712,7 @@ export async function createApp(): Promise<express.Express> {
       if (checkoutSource !== 'buynow') {
         db.carts[req.user!._id] = [];
       }
-      saveDb(db);
+      await saveDbAndSync(db);
       notifyOrderPlaced(db, createdOrders);
 
       res.status(201).json({
@@ -1746,7 +1746,7 @@ export async function createApp(): Promise<express.Express> {
         txn.gatewaySessionId = gatewaySessionId;
         db.transactions.unshift(txn);
       }
-      saveDb(db);
+      await saveDbAndSync(db);
 
       res.status(201).json({
         orders: createdOrders,
@@ -1779,23 +1779,23 @@ export async function createApp(): Promise<express.Express> {
       const verified = await verifyStripeCheckoutSession(sessionId);
       const db = getDb();
       if (verified.paid && (!verified.transactionId || verified.transactionId === tranId)) {
-        finalizeTransactionGroup(db, tranId, 'success', sessionId);
+        await finalizeTransactionGroup(db, tranId, 'success', sessionId);
         res.redirect(303, `${clientUrl}/payment/success?tran_id=${encodeURIComponent(tranId)}&order=${encodeURIComponent(orderNum)}`);
         return;
       }
-      finalizeTransactionGroup(db, tranId, 'fail');
+      await finalizeTransactionGroup(db, tranId, 'fail');
       res.redirect(303, `${clientUrl}/payment/fail?tran_id=${encodeURIComponent(tranId)}&order=${encodeURIComponent(orderNum)}&reason=unpaid`);
     } catch {
       res.redirect(303, `${clientUrl}/payment/fail?tran_id=${encodeURIComponent(tranId)}&order=${encodeURIComponent(orderNum)}&reason=verification_error`);
     }
   });
 
-  const handlePaymentFail = (req: express.Request, res: express.Response) => {
+  const handlePaymentFail = async (req: express.Request, res: express.Response) => {
     const { clientUrl } = getCallbackBaseUrls(req);
     const tranId = String(req.body?.tran_id || req.query.tran_id || '').trim();
     const orderNum = String(req.query.order || '').trim();
     const db = getDb();
-    const result = tranId ? finalizeTransactionGroup(db, tranId, 'fail') : { primaryOrder: null };
+    const result = tranId ? await finalizeTransactionGroup(db, tranId, 'fail') : { primaryOrder: null };
     const resolvedOrder = orderNum || result.primaryOrder?.orderNumber || '';
     res.redirect(303, `${clientUrl}/payment/fail?tran_id=${encodeURIComponent(tranId)}&order=${encodeURIComponent(resolvedOrder)}`);
   };
@@ -1803,12 +1803,12 @@ export async function createApp(): Promise<express.Express> {
   app.get('/api/payments/fail', handlePaymentFail);
   app.post('/fail', handlePaymentFail);
 
-  const handlePaymentCancel = (req: express.Request, res: express.Response) => {
+  const handlePaymentCancel = async (req: express.Request, res: express.Response) => {
     const { clientUrl } = getCallbackBaseUrls(req);
     const tranId = String(req.body?.tran_id || req.query.tran_id || '').trim();
     const orderNum = String(req.query.order || '').trim();
     const db = getDb();
-    const result = tranId ? finalizeTransactionGroup(db, tranId, 'cancel') : { primaryOrder: null };
+    const result = tranId ? await finalizeTransactionGroup(db, tranId, 'cancel') : { primaryOrder: null };
     const resolvedOrder = orderNum || result.primaryOrder?.orderNumber || '';
     res.redirect(303, `${clientUrl}/payment/cancel?tran_id=${encodeURIComponent(tranId)}&order=${encodeURIComponent(resolvedOrder)}`);
   };
@@ -1847,7 +1847,7 @@ export async function createApp(): Promise<express.Express> {
     res.json({ overview, orders, recentOrders: orders.slice(0, 5) });
   });
 
-  app.patch('/api/customer/orders/:id/cancel', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/customer/orders/:id/cancel', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const order = db.orders.find((o) => o._id === req.params.id && o.customerId === req.user!._id);
     if (!order) {
@@ -1864,7 +1864,7 @@ export async function createApp(): Promise<express.Express> {
       const prod = db.products.find((p) => p._id === item.productId);
       if (prod) prod.stock += item.quantity;
     }
-    saveDb(db);
+    await saveDbAndSync(db);
     for (const sellerId of getStoreManagerRecipientIds(db, order.storeId)) {
       if (sellerId === order.customerId) continue;
       void addNotificationForUser(sellerId, {
@@ -1876,7 +1876,7 @@ export async function createApp(): Promise<express.Express> {
     res.json({ order });
   });
 
-  app.post('/api/products/:id/reviews', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/products/:id/reviews', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const product = db.products.find((p) => p._id === req.params.id);
     if (!product) {
@@ -1910,7 +1910,7 @@ export async function createApp(): Promise<express.Express> {
       createdAt: new Date().toISOString(),
     };
     db.reviews.unshift(review);
-    saveDb(db);
+    await saveDbAndSync(db);
     res.status(201).json({ review });
   });
 
@@ -1992,7 +1992,7 @@ export async function createApp(): Promise<express.Express> {
         createdAt: new Date().toISOString(),
       };
       db.products.unshift(product);
-      saveDb(db);
+      await saveDbAndSync(db);
 
       let publicUser: PublicUser | undefined;
       let refreshedToken: string | undefined;
@@ -2043,7 +2043,7 @@ export async function createApp(): Promise<express.Express> {
       if (typeof imageUrl === 'string' && imageUrl.trim() && isSafeHttpUrl(imageUrl.trim())) {
         product.imageUrl = imageUrl.trim();
       }
-      saveDb(db);
+      await saveDbAndSync(db);
       res.json({ product });
     }
   );
@@ -2063,7 +2063,7 @@ export async function createApp(): Promise<express.Express> {
         return;
       }
       db.products.splice(idx, 1);
-      saveDb(db);
+      await saveDbAndSync(db);
       res.json({ ok: true });
     }
   );
@@ -2109,7 +2109,7 @@ export async function createApp(): Promise<express.Express> {
         }
       }
       order.updatedAt = nowIso;
-      saveDb(db);
+      await saveDbAndSync(db);
 
       if (previousStatus !== nextStatus) {
         let customerMessage = `Order #${order.orderNumber} from ${order.storeName} is now ${nextStatus}.`;
@@ -2204,7 +2204,7 @@ export async function createApp(): Promise<express.Express> {
     }
   );
 
-  app.post('/api/admin/coupons', requireAuth, requireRole('admin'), (req, res) => {
+  app.post('/api/admin/coupons', requireAuth, requireRole('admin'), async (req, res) => {
     const db = getDb();
     const code = String(req.body?.code || '').trim().toUpperCase();
     const discountPercent = Math.min(80, Math.max(1, Number(req.body?.discountPercent) || 10));
@@ -2234,7 +2234,7 @@ export async function createApp(): Promise<express.Express> {
       createdAt: new Date().toISOString(),
     };
     db.coupons.unshift(coupon);
-    saveDb(db);
+    await saveDbAndSync(db);
     res.status(201).json({ coupon });
   });
 

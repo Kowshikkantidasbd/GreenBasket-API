@@ -136,7 +136,7 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
     res.json({ items });
   };
 
-  const handleSyncCart = (req: AuthenticatedRequest, res: express.Response) => {
+  const handleSyncCart = async (req: AuthenticatedRequest, res: express.Response) => {
     const db = getDb();
     const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
     const sanitized: CartItem[] = [];
@@ -148,11 +148,11 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
       sanitized.push(toSanitizedCartItem(product, item?.quantity));
     }
     db.carts[req.user!._id] = sanitized;
-    saveDb(db);
+    await saveDbAndSync(db);
     res.json({ items: sanitized });
   };
 
-  const handleAddToCart = (req: AuthenticatedRequest, res: express.Response) => {
+  const handleAddToCart = async (req: AuthenticatedRequest, res: express.Response) => {
     const productId = String(req.body?.productId || '').trim();
     if (!productId) {
       res.status(400).json({ message: 'Product ID is required.' });
@@ -179,11 +179,11 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
       userCart.push(toSanitizedCartItem(product, requestedQty));
     }
     db.carts[req.user!._id] = userCart;
-    saveDb(db);
+    await saveDbAndSync(db);
     res.status(200).json({ items: userCart });
   };
 
-  const handleRemoveCartItem = (req: AuthenticatedRequest, res: express.Response) => {
+  const handleRemoveCartItem = async (req: AuthenticatedRequest, res: express.Response) => {
     const productId = String(req.params.productId || '').trim();
     if (!productId) {
       res.status(400).json({ message: 'Product ID is required.' });
@@ -192,14 +192,14 @@ export function createProxyRouter(deps: ProxyRouterDeps): express.Router {
     const db = getDb();
     const nextCart = (db.carts[req.user!._id] ?? []).filter((i) => i.productId !== productId);
     db.carts[req.user!._id] = nextCart;
-    saveDb(db);
+    await saveDbAndSync(db);
     res.json({ items: nextCart });
   };
 
-  const handleClearCart = (req: AuthenticatedRequest, res: express.Response) => {
+  const handleClearCart = async (req: AuthenticatedRequest, res: express.Response) => {
     const db = getDb();
     db.carts[req.user!._id] = [];
-    saveDb(db);
+    await saveDbAndSync(db);
     res.json({ items: [] });
   };
 

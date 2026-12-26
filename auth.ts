@@ -613,7 +613,9 @@ function isHttpsSessionContext(req?: Request): boolean {
 }
 
 export function setSessionCookie(res: Response, token: string, req?: Request): void {
-  const cookieAttrs = isHttpsSessionContext(req) ? '; Secure; SameSite=None' : '; SameSite=Lax';
+  const cookieAttrs = isHttpsSessionContext(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
   res.setHeader(
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly${cookieAttrs}`
@@ -621,7 +623,9 @@ export function setSessionCookie(res: Response, token: string, req?: Request): v
 }
 
 export function clearSessionCookie(res: Response, req?: Request): void {
-  const cookieAttrs = isHttpsSessionContext(req) ? '; Secure; SameSite=None' : '; SameSite=Lax';
+  const cookieAttrs = isHttpsSessionContext(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
   res.setHeader(
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${cookieAttrs}`
@@ -681,7 +685,9 @@ export function setRegistrationBridgeCookie(
   payload: { user: UserRecord; store?: StoreRecord },
   req?: Request
 ): void {
-  const cookieAttrs = isHttpsSessionContext(req) ? '; Secure; SameSite=None' : '; SameSite=Lax';
+  const cookieAttrs = isHttpsSessionContext(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
   const token = encodeRegistrationBridge(payload);
   res.append(
     'Set-Cookie',
