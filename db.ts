@@ -485,8 +485,8 @@ export async function ensureMongoConnected(): Promise<boolean> {
   mongoConnectInFlight = (async () => {
     try {
       client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 4000,
-        connectTimeoutMS: 4000,
+        serverSelectionTimeoutMS: 7500,
+        connectTimeoutMS: 7500,
         maxPoolSize: 5,
         minPoolSize: 1,
         maxIdleTimeMS: 30000,
@@ -622,8 +622,8 @@ export async function connectMongoAndLoad(
 
   const dbName = getEffectiveMongoDbName(uri);
   client = new MongoClient(uri, {
-    serverSelectionTimeoutMS: 4000,
-    connectTimeoutMS: 4000,
+    serverSelectionTimeoutMS: 7500,
+    connectTimeoutMS: 7500,
     maxPoolSize: 5,
     minPoolSize: 1,
     maxIdleTimeMS: 30000,
@@ -1109,6 +1109,11 @@ let mongoCacheSyncInFlight: Promise<void> | null = null;
 const MONGO_CACHE_TTL_MS = 1500;
 
 export async function refreshMongoCacheIfStale(force = false): Promise<void> {
+  if (!mongoDb && isMongoConfigured()) {
+    const reconnected = await ensureMongoConnected();
+    if (!reconnected) return;
+    force = true;
+  }
   if (!mongoDb || activeEngine !== 'mongodb') return;
   const now = Date.now();
   if (!force && now - mongoCacheSyncAt < MONGO_CACHE_TTL_MS) return;

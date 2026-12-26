@@ -220,7 +220,8 @@ export async function createApp(): Promise<express.Express> {
     next();
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    await refreshMongoCacheIfStale();
     const db = getDb();
     const mongo = getMongoDiagnostics();
     res.json({
